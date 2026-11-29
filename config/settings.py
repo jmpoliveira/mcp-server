@@ -1,15 +1,48 @@
 """Centralized application settings loaded from environment variables."""
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["local", "development", "production"]
 LogFormat = Literal["console", "json"]
+AuthMode = Literal["none", "entra"]
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+# catalog.schema.table: the table name is interpolated into SQL, so nothing else is allowed.
+_TABLE_NAME = re.compile(r"^[A-Za-z0-9_]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$")
+_HOSTNAME = re.compile(r"^[A-Za-z0-9.-]+$")
+# Settings that AUTH_MODE=entra cannot run without (field name -> environment variable).
+_ENTRA_REQUIRED = {
+    "entra_tenant_id": "ENTRA_TENANT_ID",
+    "entra_client_id": "ENTRA_CLIENT_ID",
+    "entra_client_secret": "ENTRA_CLIENT_SECRET",
+    "mcp_public_url": "MCP_PUBLIC_URL",
+    "databricks_host": "DATABRICKS_HOST",
+    "databricks_warehouse_id": "DATABRICKS_WAREHOUSE_ID",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class AccountManagerOptions:
+    """Everything AUTH_MODE=entra needs, with no optional values left (ADR 0001)."""
+
+    tenant_id: str
+    client_id: str
+    client_secret: SecretStr
+    required_scope: str
+    authority: str
+    issuer: str
+    jwks_url: str
+    public_url: str
+    databricks_host: str
+    databricks_warehouse_id: str
+    databricks_scope: str
+    customers_table: str
+    statement_timeout_seconds: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +117,52 @@ class Settings(BaseSettings):
     otel_service_name: str = "mcp-server"
     otel_exporter_otlp_endpoint: str | None = None
 
+    # Authentication (ADR 0001). "none": the mock support tools, no token (demo, agent evals).
+    # "entra": Microsoft Entra ID bearer tokens and the account-manager tools over Databricks.
+    auth_mode: AuthMode = "none"
+    entra_authority_host: str = "https://login.microsoftonline.com"
+    entra_tenant_id: str | None = None
+    # This server's app registration: the audience of the tokens it accepts and the OBO client.
+    entra_client_id: str | None = None
+    entra_client_secret: SecretStr | None = None
+    # Short form, as it appears in the token's scp claim.
+    entra_required_scope: str = "Customers.Read"
+    # Public URL of the MCP endpoint (for example http://localhost:3000/mcp): the resource
+    # identifier published in the protected resource metadata.
+    mcp_public_url: str | None = None
+
+    # Azure Databricks (AUTH_MODE=entra). Host without scheme, e.g. adb-123.4.azuredatabricks.net
+    databricks_host: str | None = None
+    databricks_warehouse_id: str | None = None
+    # Azure Databricks first-party application, delegated permission.
+    databricks_scope: str = "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/user_impersonation"
+    databricks_customers_table: str = "crm.gold.customers"
+    # Statement Execution API wait_timeout: 5 to 50 seconds.
+    databricks_statement_timeout_seconds: int = Field(default=30, ge=5, le=50)
+
+    @field_validator("databricks_customers_table")
+    @classmethod
+    def _validate_table(cls, value: str) -> str:
+        if not _TABLE_NAME.fullmatch(value):
+            raise ValueError("DATABRICKS_CUSTOMERS_TABLE must be catalog.schema.table")
+        return value
+
+    @field_validator("databricks_host")
+    @classmethod
+    def _validate_host(cls, value: str | None) -> str | None:
+        if value is not None and not _HOSTNAME.fullmatch(value):
+            raise ValueError("DATABRICKS_HOST must be a host name without scheme or path")
+        return value
+
+    @model_validator(mode="after")
+    def _require_entra_settings(self) -> "Settings":
+        if self.auth_mode != "entra":
+            return self
+        missing = [env for field, env in _ENTRA_REQUIRED.items() if not getattr(self, field)]
+        if missing:
+            raise ValueError(f"AUTH_MODE=entra requires {', '.join(missing)}")
+        return self
+
     @field_validator("log_level")
     @classmethod
     def _validate_log_level(cls, value: str | None) -> str | None:
@@ -119,6 +198,36 @@ class Settings(BaseSettings):
             service=self.otel_service_name,
             environment=self.app_env,
             version=self.service_version,
+        )
+
+    @property
+    def account_manager_options(self) -> AccountManagerOptions:
+        """Resolved AUTH_MODE=entra options. Only valid when auth_mode is "entra"."""
+        if (
+            self.auth_mode != "entra"
+            or self.entra_tenant_id is None
+            or self.entra_client_id is None
+            or self.entra_client_secret is None
+            or self.mcp_public_url is None
+            or self.databricks_host is None
+            or self.databricks_warehouse_id is None
+        ):
+            raise ValueError("account_manager_options needs AUTH_MODE=entra and its settings")
+        tenant_base = f"{self.entra_authority_host.rstrip('/')}/{self.entra_tenant_id}"
+        return AccountManagerOptions(
+            tenant_id=self.entra_tenant_id,
+            client_id=self.entra_client_id,
+            client_secret=self.entra_client_secret,
+            required_scope=self.entra_required_scope,
+            authority=tenant_base,
+            issuer=f"{tenant_base}/v2.0",
+            jwks_url=f"{tenant_base}/discovery/v2.0/keys",
+            public_url=self.mcp_public_url,
+            databricks_host=self.databricks_host,
+            databricks_warehouse_id=self.databricks_warehouse_id,
+            databricks_scope=self.databricks_scope,
+            customers_table=self.databricks_customers_table,
+            statement_timeout_seconds=self.databricks_statement_timeout_seconds,
         )
 
 

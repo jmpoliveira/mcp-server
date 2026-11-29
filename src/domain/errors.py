@@ -11,3 +11,11 @@ class NotFoundError(DomainError):
 
 class InvalidInputError(DomainError):
     """The caller supplied invalid input."""
+
+
+class AccessDeniedError(DomainError):
+    """The caller's identity is missing or was not accepted for the requested data."""
+
+
+class UpstreamError(DomainError):
+    """A dependency (identity provider, data platform) failed or did not answer in time."""

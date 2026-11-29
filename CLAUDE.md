@@ -38,7 +38,8 @@ main.py                 composition root: the only place that knows every layer
 config/settings.py      pydantic-settings; config/logging.json is the logging template
 src/domain/             entities, value objects, errors (no framework or outer-layer imports)
 src/application/        ports (protocols), DTOs, use cases
-src/infrastructure/     in-memory repositories + mock data, logging, telemetry
+src/infrastructure/     in-memory repositories + mock data, Entra auth (verifier, OBO),
+                        Databricks reader, logging, telemetry
 src/interface/mcp/      FastMCP server, tools, tracing, runner
 ```
 
@@ -77,7 +78,10 @@ src/interface/mcp/      FastMCP server, tools, tracing, runner
 - No bare `except:` and no unlogged `except Exception:`. Catch specific exceptions and re-raise
   with context (`raise ... from err`). Domain errors are mapped to tool errors, not stack traces.
 - Never commit secrets. `.env` is git-ignored; `.env.example` documents every variable.
-- The server has no authentication (demo). Do not expose it publicly as is.
+- `AUTH_MODE=none` (default) has no authentication: mock tools only, never expose it publicly.
+  `AUTH_MODE=entra` validates Entra ID tokens, exchanges them On-Behalf-Of and reads Databricks
+  as the user (docs/adr/0001-entra-auth-obo-databricks.md). Never log tokens; never add a tool
+  argument that names a user or owner (identity comes only from the validated token).
 - Before making a repository public, check files and git history for secrets, personal data
   and machine-specific paths.
 
