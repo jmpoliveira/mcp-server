@@ -1,7 +1,8 @@
 # Security Policy
 
-This project is a demonstration MCP server with mock data. It has no authentication and is
-not meant to be exposed to the internet as is (see the "Security notes" in the README).
+This project is a demonstration MCP server. In its default mode (`AUTH_MODE=none`) it serves
+mock data without authentication and is not meant to be exposed to the internet. `AUTH_MODE=entra`
+adds Microsoft Entra ID authentication (see the README and ADR 0001).
 
 ## Supported versions
 

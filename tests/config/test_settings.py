@@ -19,6 +19,18 @@ _ENV_VARS = (
     "LOG_MAX_MESSAGE_CHARS",
     "LOG_MAX_STACKTRACE_CHARS",
     "LOG_QUEUE_SIZE",
+    "AUTH_MODE",
+    "ENTRA_AUTHORITY_HOST",
+    "ENTRA_TENANT_ID",
+    "ENTRA_CLIENT_ID",
+    "ENTRA_CLIENT_SECRET",
+    "ENTRA_REQUIRED_SCOPE",
+    "MCP_PUBLIC_URL",
+    "DATABRICKS_HOST",
+    "DATABRICKS_WAREHOUSE_ID",
+    "DATABRICKS_SCOPE",
+    "DATABRICKS_CUSTOMERS_TABLE",
+    "DATABRICKS_STATEMENT_TIMEOUT_SECONDS",
 )
 
 
@@ -151,3 +163,69 @@ def test_an_empty_required_variable_is_still_an_error(monkeypatch):
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+# --- AUTH_MODE (ADR 0001) ---------------------------------------------------------------------
+
+_ENTRA = {
+    "auth_mode": "entra",
+    "entra_tenant_id": "tenant",
+    "entra_client_id": "server-app",
+    "entra_client_secret": "s3cr3t-value",
+    "mcp_public_url": "http://localhost:3000/mcp",
+    "databricks_host": "adb-1.2.azuredatabricks.net",
+    "databricks_warehouse_id": "wh",
+}
+
+
+def _settings(**values):
+    return Settings(_env_file=None, mcp_host="127.0.0.1", mcp_port=8000, **values)
+
+
+def test_auth_mode_defaults_to_none_without_entra_settings():
+    assert _settings().auth_mode == "none"
+
+
+def test_entra_mode_lists_every_missing_setting():
+    with pytest.raises(ValidationError) as error:
+        _settings(auth_mode="entra", entra_tenant_id="tenant")
+
+    message = str(error.value)
+    for env in ("ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET", "MCP_PUBLIC_URL", "DATABRICKS_HOST"):
+        assert env in message
+    assert "ENTRA_TENANT_ID" not in message
+
+
+def test_account_manager_options_derive_the_entra_urls():
+    options = _settings(**_ENTRA).account_manager_options
+
+    assert options.authority == "https://login.microsoftonline.com/tenant"
+    assert options.issuer == "https://login.microsoftonline.com/tenant/v2.0"
+    assert options.jwks_url == "https://login.microsoftonline.com/tenant/discovery/v2.0/keys"
+    assert options.client_secret.get_secret_value() == "s3cr3t-value"
+    assert "s3cr3t-value" not in repr(options)
+
+
+def test_account_manager_options_are_refused_in_none_mode():
+    with pytest.raises(ValueError):
+        _ = _settings().account_manager_options
+
+
+@pytest.mark.parametrize(
+    "table", ["customers", "crm.customers", "crm.gold.customers; DROP TABLE x", "crm.gold.`x`"]
+)
+def test_customers_table_must_be_a_plain_three_part_name(table):
+    with pytest.raises(ValidationError):
+        _settings(databricks_customers_table=table)
+
+
+@pytest.mark.parametrize("host", ["https://adb-1.azuredatabricks.net", "adb-1.net/path"])
+def test_databricks_host_has_no_scheme_or_path(host):
+    with pytest.raises(ValidationError):
+        _settings(databricks_host=host)
+
+
+@pytest.mark.parametrize("seconds", [4, 51])
+def test_statement_timeout_stays_in_the_api_range(seconds):
+    with pytest.raises(ValidationError):
+        _settings(databricks_statement_timeout_seconds=seconds)

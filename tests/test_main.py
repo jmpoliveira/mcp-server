@@ -29,3 +29,26 @@ def test_ctrl_c_is_a_clean_shutdown_that_still_flushes(monkeypatch):
 
     shutdown_tracing.assert_called_once()
     shutdown_logging.assert_called_once()
+
+
+def test_entra_mode_wires_the_account_manager_server_without_network(monkeypatch):
+    # Arrange: no network may be touched while wiring (JWKS and MSAL are lazy).
+    for name, value in {
+        "MCP_HOST": "127.0.0.1",
+        "MCP_PORT": "8000",
+        "AUTH_MODE": "entra",
+        "ENTRA_TENANT_ID": "tenant",
+        "ENTRA_CLIENT_ID": "server-app",
+        "ENTRA_CLIENT_SECRET": "secret",
+        "MCP_PUBLIC_URL": "http://localhost:8000/mcp",
+        "DATABRICKS_HOST": "adb-1.2.azuredatabricks.net",
+        "DATABRICKS_WAREHOUSE_ID": "wh",
+    }.items():
+        monkeypatch.setenv(name, value)
+    from config.settings import Settings
+
+    # Act
+    server = main.build_application(Settings(_env_file=None))
+
+    # Assert
+    assert set(server._tool_manager._tools) == {"list_my_customers", "get_customer_details"}

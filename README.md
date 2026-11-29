@@ -6,6 +6,8 @@
 
 A generic [Model Context Protocol](https://modelcontextprotocol.io) server over **streamable HTTP**, built with Python and the official MCP SDK. It ships with four mock tools (customers and support tickets) and a layered structure so the mocks can be replaced by real systems without touching the tools.
 
+With `AUTH_MODE=entra` it becomes an OAuth resource server for **Microsoft Entra ID** with account-manager tools over **Azure Databricks**: each call runs as the signed-in user (On-Behalf-Of), so a Unity Catalog row filter decides which customers they see (see [Authentication and Databricks](#authentication-and-databricks-auth_modeentra)).
+
 ![One trace in Jaeger: agent.run -> tools/list -> tools/call](docs/mcp-server-card.png)
 
 A single trace from the simulated agent to the MCP server, in Jaeger.
@@ -28,6 +30,13 @@ Run `make help` for every command (`test`, `lint`, `typecheck`, `check`, `docker
 | `get_ticket_info` | read-only | Get a ticket by id (e.g. `T-1001`) |
 | `search_tickets` | read-only | List a customer's tickets, newest first, optionally by status |
 | `create_ticket` | write | Create a ticket for an existing customer |
+
+These four are the default profile (`AUTH_MODE=none`). With `AUTH_MODE=entra` the server exposes only:
+
+| Tool | Type | Description |
+|------|------|-------------|
+| `list_my_customers` | read-only | The signed-in account manager's customers (from Databricks) |
+| `get_customer_details` | read-only | One of them by id; another manager's customer is "not found" |
 
 Mock data lives in `src/infrastructure/persistence/mock_data.py` (customers `C-001`..`C-004`, tickets `T-1001`..`T-1003`). Tickets created at runtime are kept in memory and lost on restart.
 
@@ -195,9 +204,44 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
   python scripts/simulate_agent.py --url http://localhost:3000/mcp
 ```
 
+## Authentication and Databricks (`AUTH_MODE=entra`)
+
+Design and trade-offs: [ADR 0001](docs/adr/0001-entra-auth-obo-databricks.md).
+
+```
+client ──Bearer T2 (aud: this server)──► /mcp ── EntraTokenVerifier ── SDK scope check (401/403)
+  tool ── TokenExchanger (On-Behalf-Of) ──► T3 (aud: Azure Databricks), same user
+       ── Statement Execution API (Bearer T3) ──► SQL warehouse ── Unity Catalog row filter
+```
+
+- **Token validation:** RS256 signature against the tenant's JWKS, issuer, audience (this server's app
+  id), expiry, tenant and a delegated scope. Application-only tokens are refused. The SDK checks the
+  required scope and publishes the protected resource metadata at
+  `/.well-known/oauth-protected-resource/mcp`. `/health` needs no token.
+- **No passthrough:** the caller's token is exchanged On-Behalf-Of for a Databricks token of the same
+  user; it is never forwarded.
+- **Isolation lives in Databricks:** the SQL has no owner condition; the row filter evaluates
+  `current_user()`. Tools take no user or owner argument; a customer of another manager is "not found".
+- **Prerequisites:** two Entra app registrations (this server: exposes `Customers.Read`, delegated
+  `Azure Databricks/user_impersonation`, admin consent, a client secret; a client that requests
+  `api://<server-app-id>/Customers.Read`), and a Databricks workspace where the users exist, with the
+  row-filtered table and `Can use` on the SQL warehouse.
+
+Configuration (see `.env.example`): `AUTH_MODE=entra`, `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`,
+`ENTRA_CLIENT_SECRET`, `MCP_PUBLIC_URL`, `DATABRICKS_HOST`, `DATABRICKS_WAREHOUSE_ID` (required), and
+`DATABRICKS_CUSTOMERS_TABLE`, `DATABRICKS_STATEMENT_TIMEOUT_SECONDS`, `ENTRA_REQUIRED_SCOPE` (optional).
+The server refuses to start in this mode if a required value is missing.
+
+End-to-end check as a user (opens the browser to sign in; the token is never printed):
+
+```bash
+ENTRA_TENANT_ID=<tenant> TEST_CLIENT_ID=<client app id> MCP_SCOPE=api://<server app id>/Customers.Read \
+  python scripts/call_as_account_manager.py --login-hint <user> --check C-001 C-004
+```
+
 ## Security notes
 
-**Limitations of this demo:** no authentication or authorization, in-memory state only, mock data. Do not expose it publicly as is: put it behind an MCP gateway or reverse proxy that handles authentication and authorization. Tool inputs are validated in the domain (value objects and entities) and in the use cases, and `create_ticket` is annotated as a write tool so clients can ask for confirmation.
+**Limitations of this demo:** with the default `AUTH_MODE=none` there is no authentication or authorization, state is in memory and data is mock. Do not expose that mode publicly: put it behind an MCP gateway or reverse proxy that handles authentication and authorization. Tool inputs are validated in the domain (value objects and entities) and in the use cases, and `create_ticket` is annotated as a write tool so clients can ask for confirmation.
 
 ## License
 
