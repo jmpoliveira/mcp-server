@@ -12,7 +12,7 @@ Environment = Literal["local", "development", "production"]
 LogFormat = Literal["console", "json"]
 AuthMode = Literal["none", "entra"]
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-# catalog.schema.table: the table name is interpolated into SQL, so nothing else is allowed.
+# catalog.schema.name (table or view): interpolated into SQL, so nothing else is allowed.
 _TABLE_NAME = re.compile(r"^[A-Za-z0-9_]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$")
 _HOSTNAME = re.compile(r"^[A-Za-z0-9.-]+$")
 # Settings that AUTH_MODE=entra cannot run without (field name -> environment variable).
@@ -136,7 +136,8 @@ class Settings(BaseSettings):
     databricks_warehouse_id: str | None = None
     # Azure Databricks first-party application, delegated permission.
     databricks_scope: str = "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/user_impersonation"
-    databricks_customers_table: str = "crm.gold.customers"
+    # Relation the tools read (table or view): the account-manager dynamic view (ADR 0002).
+    databricks_customers_table: str = "crm.am_serving.my_customers"
     # Statement Execution API wait_timeout: 5 to 50 seconds.
     databricks_statement_timeout_seconds: int = Field(default=30, ge=5, le=50)
 
@@ -144,7 +145,7 @@ class Settings(BaseSettings):
     @classmethod
     def _validate_table(cls, value: str) -> str:
         if not _TABLE_NAME.fullmatch(value):
-            raise ValueError("DATABRICKS_CUSTOMERS_TABLE must be catalog.schema.table")
+            raise ValueError("DATABRICKS_CUSTOMERS_TABLE must be catalog.schema.name")
         return value
 
     @field_validator("databricks_host")

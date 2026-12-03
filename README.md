@@ -6,7 +6,7 @@
 
 A generic [Model Context Protocol](https://modelcontextprotocol.io) server over **streamable HTTP**, built with Python and the official MCP SDK. It ships with four mock tools (customers and support tickets) and a layered structure so the mocks can be replaced by real systems without touching the tools.
 
-With `AUTH_MODE=entra` it becomes an OAuth resource server for **Microsoft Entra ID** with account-manager tools over **Azure Databricks**: each call runs as the signed-in user (On-Behalf-Of), so a Unity Catalog row filter decides which customers they see (see [Authentication and Databricks](#authentication-and-databricks-auth_modeentra)).
+With `AUTH_MODE=entra` it becomes an OAuth resource server for **Microsoft Entra ID** with account-manager tools over **Azure Databricks**: each call runs as the signed-in user (On-Behalf-Of), so a Unity Catalog dynamic view decides which customers they see (see [Authentication and Databricks](#authentication-and-databricks-auth_modeentra)).
 
 ![One trace in Jaeger: agent.run -> tools/list -> tools/call](docs/mcp-server-card.png)
 
@@ -206,12 +206,15 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
 
 ## Authentication and Databricks (`AUTH_MODE=entra`)
 
-Design and trade-offs: [ADR 0001](docs/adr/0001-entra-auth-obo-databricks.md).
+Design and trade-offs: [ADR 0001](docs/adr/0001-entra-auth-obo-databricks.md) (authentication,
+On-Behalf-Of, Databricks API) and [ADR 0002](docs/adr/0002-dynamic-view-for-account-manager-access.md)
+(dynamic view instead of a table row filter). The tokens involved, claim by claim:
+[docs/tokens.md](docs/tokens.md).
 
 ```
 client ──Bearer T2 (aud: this server)──► /mcp ── EntraTokenVerifier ── SDK scope check (401/403)
   tool ── TokenExchanger (On-Behalf-Of) ──► T3 (aud: Azure Databricks), same user
-       ── Statement Execution API (Bearer T3) ──► SQL warehouse ── Unity Catalog row filter
+       ── Statement Execution API (Bearer T3) ──► SQL warehouse ── dynamic view (current_user())
 ```
 
 - **Token validation:** RS256 signature against the tenant's JWKS, issuer, audience (this server's app
@@ -220,12 +223,14 @@ client ──Bearer T2 (aud: this server)──► /mcp ── EntraTokenVerifie
   `/.well-known/oauth-protected-resource/mcp`. `/health` needs no token.
 - **No passthrough:** the caller's token is exchanged On-Behalf-Of for a Databricks token of the same
   user; it is never forwarded.
-- **Isolation lives in Databricks:** the SQL has no owner condition; the row filter evaluates
-  `current_user()`. Tools take no user or owner argument; a customer of another manager is "not found".
+- **Isolation lives in Databricks:** the SQL has no owner condition; a dynamic view in a serving
+  schema evaluates `current_user()`, and account managers have no grant on the base table
+  ([ADR 0002](docs/adr/0002-dynamic-view-for-account-manager-access.md): why not a row filter).
+  Tools take no user or owner argument; a customer of another manager is "not found".
 - **Prerequisites:** two Entra app registrations (this server: exposes `Customers.Read`, delegated
   `Azure Databricks/user_impersonation`, admin consent, a client secret; a client that requests
   `api://<server-app-id>/Customers.Read`), and a Databricks workspace where the users exist, with the
-  row-filtered table and `Can use` on the SQL warehouse.
+  dynamic view granted to them and `Can use` on the SQL warehouse.
 
 Configuration (see `.env.example`): `AUTH_MODE=entra`, `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`,
 `ENTRA_CLIENT_SECRET`, `MCP_PUBLIC_URL`, `DATABRICKS_HOST`, `DATABRICKS_WAREHOUSE_ID` (required), and

@@ -50,7 +50,7 @@ def reader_with(handler) -> DatabricksAccountCustomerReader:
     return DatabricksAccountCustomerReader(
         host=HOST,
         warehouse_id="wh-1",
-        table="crm.gold.customers",
+        table="crm.am_serving.my_customers",
         statement_timeout_seconds=30,
         transport=httpx.MockTransport(handler),
     )
@@ -71,7 +71,7 @@ async def test_lists_rows_with_the_callers_token_and_no_owner_filter():
     assert handler.body["warehouse_id"] == "wh-1"
     assert handler.body["row_limit"] == 20
     assert handler.body["on_wait_timeout"] == "CANCEL"
-    # The row filter in Databricks decides ownership: no owner condition in the SQL.
+    # Databricks (the dynamic view) decides ownership: no owner condition in the SQL.
     assert "WHERE" not in handler.body["statement"]
     assert found[0].id == "C-001"
     assert found[0].annual_revenue_eur == Decimal("12500000.00")

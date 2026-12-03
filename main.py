@@ -51,7 +51,8 @@ def build_application(settings: Settings) -> FastMCP:
 
 
 def build_account_manager_application(settings: Settings) -> FastMCP:
-    """AUTH_MODE=entra (ADR 0001): Entra tokens in, On-Behalf-Of to Databricks, row-filtered data.
+    """AUTH_MODE=entra (ADR 0001): Entra tokens in, On-Behalf-Of to Databricks, per-user data
+    (a dynamic view, ADR 0002).
 
     Nothing here touches the network: JWKS keys and the MSAL client are fetched on first use.
     """

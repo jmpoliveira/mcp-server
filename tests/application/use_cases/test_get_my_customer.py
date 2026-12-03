@@ -30,7 +30,7 @@ async def test_returns_a_visible_customer(tokens):
 
 
 async def test_another_managers_customer_is_simply_not_found(tokens):
-    # The row filter returns no row: indistinguishable from a customer that does not exist.
+    # Databricks returns no row: indistinguishable from a customer that does not exist.
     reader = AsyncMock()
     reader.get_owned.return_value = None
 

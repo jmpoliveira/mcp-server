@@ -11,7 +11,7 @@ class AccountCustomerReader(Protocol):
     """Reads customer records as the user the token belongs to.
 
     Implementations do NOT filter by owner: the data platform does, for the identity in the
-    token (a row filter in Unity Catalog, ADR 0001). A customer the user may not see is
+    token (a Unity Catalog dynamic view, ADR 0002). A customer the user may not see is
     simply absent.
 
     Raises:

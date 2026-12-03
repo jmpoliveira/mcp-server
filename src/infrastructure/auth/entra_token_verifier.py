@@ -30,7 +30,7 @@ class EntraTokenVerifier:
     Checks: RS256 signature against the tenant's JWKS, ``iss`` (v2 endpoint of the tenant),
     ``aud`` (this server's app id), ``exp``/``nbf``/``iat``, ``tid``, and the presence of ``scp``.
     Application-only tokens (``roles`` without ``scp``) are refused: there is no user, so the
-    data platform would have no row filter to apply.
+    data platform would have no user to filter for.
     """
 
     def __init__(
