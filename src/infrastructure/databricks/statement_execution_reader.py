@@ -1,8 +1,8 @@
 """Reads account customers from Azure Databricks with the SQL Statement Execution API.
 
 Implements the ``AccountCustomerReader`` port. Every statement runs with the caller's
-delegated token, so Databricks evaluates the Unity Catalog row filter for that user: this
-adapter never filters by owner itself (ADR 0001).
+delegated token, so Databricks evaluates the dynamic view (``current_user()``) for that user:
+this adapter never filters by owner itself (ADR 0001, ADR 0002).
 
 API: ``POST https://<host>/api/2.0/sql/statements`` with named parameters, ``JSON_ARRAY`` +
 ``INLINE`` results (every non-null value is a string) and ``on_wait_timeout=CANCEL``, so a slow
@@ -43,7 +43,7 @@ class DatabricksAccountCustomerReader:
     ) -> None:
         self._url = f"https://{host}/api/2.0/sql/statements"
         self._warehouse_id = warehouse_id
-        # Validated as catalog.schema.table by the settings: the only text interpolated into SQL.
+        # Validated as catalog.schema.name by the settings: the only text interpolated into SQL.
         self._select = f"SELECT {', '.join(_COLUMNS)} FROM {table}"
         self._timeout = statement_timeout_seconds
         self._transport = transport  # tests inject httpx.MockTransport
