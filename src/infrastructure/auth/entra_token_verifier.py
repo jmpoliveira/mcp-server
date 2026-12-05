@@ -16,7 +16,8 @@ logger = logging.getLogger(__name__)
 
 # Entra signs access tokens with RS256; accepting only that rules out "alg: none" and HMAC tricks.
 _ALGORITHMS = ["RS256"]
-_REQUIRED_CLAIMS = ["exp", "iat", "iss", "aud", "tid"]
+# oid: the caller's identity (ADR 0003); always present in delegated user tokens.
+_REQUIRED_CLAIMS = ["exp", "iat", "iss", "aud", "tid", "oid"]
 _LEEWAY_SECONDS = 60
 # Copied into AccessToken.claims for logging and auditing; never the raw token.
 _AUDIT_CLAIMS = ("oid", "tid", "azp", "preferred_username")
@@ -28,7 +29,8 @@ class EntraTokenVerifier:
     """Accepts only delegated (user) v2 tokens of one tenant, issued for this server.
 
     Checks: RS256 signature against the tenant's JWKS, ``iss`` (v2 endpoint of the tenant),
-    ``aud`` (this server's app id), ``exp``/``nbf``/``iat``, ``tid``, and the presence of ``scp``.
+    ``aud`` (this server's app id), ``exp``/``nbf``/``iat``, ``tid``, and the presence of ``oid``
+    and ``scp``.
     Application-only tokens (``roles`` without ``scp``) are refused: there is no user, so the
     data platform would have no user to filter for.
     """
@@ -94,6 +96,6 @@ class EntraTokenVerifier:
             client_id=str(claims.get("azp", "")),
             scopes=scopes,
             expires_at=int(claims["exp"]),
-            subject=str(claims["oid"]) if "oid" in claims else None,
+            subject=str(claims["oid"]),
             claims=audit,
         )

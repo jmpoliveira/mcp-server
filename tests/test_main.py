@@ -52,3 +52,32 @@ def test_entra_mode_wires_the_account_manager_server_without_network(monkeypatch
 
     # Assert
     assert set(server._tool_manager._tools) == {"list_my_customers", "get_customer_details"}
+
+
+def test_service_mode_wires_the_service_principal_reader_without_network(monkeypatch):
+    # Arrange: no ENTRA_CLIENT_SECRET (no On-Behalf-Of) and no managed identity call yet.
+    for name, value in {
+        "MCP_HOST": "127.0.0.1",
+        "MCP_PORT": "8000",
+        "AUTH_MODE": "entra",
+        "DATA_ACCESS_MODE": "service",
+        "ENTRA_TENANT_ID": "tenant",
+        "ENTRA_CLIENT_ID": "server-app",
+        "MCP_PUBLIC_URL": "http://localhost:8000/mcp",
+        "DATABRICKS_HOST": "adb-1.2.azuredatabricks.net",
+        "DATABRICKS_WAREHOUSE_ID": "wh",
+    }.items():
+        monkeypatch.setenv(name, value)
+    from config.settings import Settings
+    from src.infrastructure.databricks.service_principal_customer_reader import (
+        ServicePrincipalDatabricksCustomerReader,
+    )
+
+    # Act
+    settings = Settings(_env_file=None)
+    reader = main.build_customer_reader(settings.account_manager_options)
+    server = main.build_application(settings)
+
+    # Assert
+    assert isinstance(reader, ServicePrincipalDatabricksCustomerReader)
+    assert set(server._tool_manager._tools) == {"list_my_customers", "get_customer_details"}

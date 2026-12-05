@@ -1,8 +1,8 @@
-"""Reads account customers from Azure Databricks with the SQL Statement Execution API.
+"""Runs customer queries on an Azure Databricks SQL warehouse (SQL Statement Execution API).
 
-Implements the ``AccountCustomerReader`` port. Every statement runs with the caller's
-delegated token, so Databricks evaluates the dynamic view (``current_user()``) for that user:
-this adapter never filters by owner itself (ADR 0001, ADR 0002).
+Shared by both account-manager readers (ADR 0003): the caller of this client decides which
+token to send (the user's, exchanged On-Behalf-Of, or this server's service identity) and
+which fixed statement to run. This module only sends it and turns the result into entities.
 
 API: ``POST https://<host>/api/2.0/sql/statements`` with named parameters, ``JSON_ARRAY`` +
 ``INLINE`` results (every non-null value is a string) and ``on_wait_timeout=CANCEL``, so a slow
@@ -20,54 +20,57 @@ from opentelemetry.trace import SpanKind
 
 from src.domain.entities.account_customer import AccountCustomer
 from src.domain.errors import AccessDeniedError, UpstreamError
-from src.domain.value_objects.customer_id import CustomerId
-from src.domain.value_objects.delegated_token import DelegatedToken
 
 logger = logging.getLogger(__name__)
 _tracer = trace.get_tracer("mcp-server.infrastructure")
 
-_COLUMNS = ("customer_id", "name", "segment", "country", "annual_revenue_eur")
+CUSTOMER_COLUMNS = ("customer_id", "name", "segment", "country", "annual_revenue_eur")
 _EXTRA_HTTP_SECONDS = 10  # the HTTP timeout must outlast the statement wait_timeout
 _MAX_ERROR_BODY = 500
 
 
-class DatabricksAccountCustomerReader:
+def select_customers(relation: str) -> str:
+    """``SELECT <customer columns> FROM <relation>``.
+
+    ``relation`` is validated as ``catalog.schema.name`` by the settings: it is the only text
+    interpolated into SQL. Every value goes in as a named parameter.
+    """
+    return f"SELECT {', '.join(CUSTOMER_COLUMNS)} FROM {relation}"
+
+
+def string_parameter(name: str, value: str) -> dict[str, str]:
+    return {"name": name, "value": value, "type": "STRING"}
+
+
+class DatabricksStatementClient:
     def __init__(
         self,
         *,
         host: str,
         warehouse_id: str,
-        table: str,
         statement_timeout_seconds: int,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._url = f"https://{host}/api/2.0/sql/statements"
         self._warehouse_id = warehouse_id
-        # Validated as catalog.schema.name by the settings: the only text interpolated into SQL.
-        self._select = f"SELECT {', '.join(_COLUMNS)} FROM {table}"
         self._timeout = statement_timeout_seconds
         self._transport = transport  # tests inject httpx.MockTransport
 
-    async def list_owned(self, token: DelegatedToken, limit: int) -> list[AccountCustomer]:
-        statement = f"{self._select} ORDER BY customer_id"
-        return await self._query(token, statement, parameters=[], row_limit=limit)
-
-    async def get_owned(
-        self, token: DelegatedToken, customer_id: CustomerId
-    ) -> AccountCustomer | None:
-        statement = f"{self._select} WHERE customer_id = :customer_id"
-        parameters = [{"name": "customer_id", "value": customer_id.value, "type": "STRING"}]
-        rows = await self._query(token, statement, parameters=parameters, row_limit=1)
-        return rows[0] if rows else None
-
-    async def _query(
+    async def query_customers(
         self,
-        token: DelegatedToken,
+        bearer_token: str,
         statement: str,
         *,
         parameters: list[dict[str, str]],
         row_limit: int,
+        audit: dict[str, str] | None = None,
     ) -> list[AccountCustomer]:
+        """Run ``statement`` with ``bearer_token`` and map every row to an AccountCustomer.
+
+        The token is only placed in the Authorization header; it is never logged. ``audit``
+        is added to the log line of the statement (for example the caller's object id), so a
+        query in the Databricks history can be traced back to the account manager.
+        """
         body = {
             "warehouse_id": self._warehouse_id,
             "statement": statement,
@@ -83,7 +86,7 @@ class DatabricksAccountCustomerReader:
         ) as span:
             span.set_attributes({"db.system.name": "databricks", "db.operation.name": "SELECT"})
             started = time.perf_counter()
-            payload = await self._post(token, body)
+            payload = await self._post(bearer_token, body)
             statement_id = str(payload.get("statement_id", ""))
             span.set_attribute("databricks.statement_id", statement_id)
             rows = _rows_of(payload, statement_id)
@@ -93,11 +96,12 @@ class DatabricksAccountCustomerReader:
             statement_id,
             len(rows),
             (time.perf_counter() - started) * 1000,
+            extra={"statement_id": statement_id, **(audit or {})},
         )
         return rows
 
-    async def _post(self, token: DelegatedToken, body: dict[str, Any]) -> dict[str, Any]:
-        headers = {"Authorization": f"Bearer {token.value}"}
+    async def _post(self, bearer_token: str, body: dict[str, Any]) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {bearer_token}"}
         timeout = httpx.Timeout(self._timeout + _EXTRA_HTTP_SECONDS)
         try:
             async with httpx.AsyncClient(timeout=timeout, transport=self._transport) as client:
@@ -112,7 +116,7 @@ class DatabricksAccountCustomerReader:
                 response.status_code,
                 response.text[:_MAX_ERROR_BODY],
             )
-            raise AccessDeniedError("the data platform rejected the caller's identity")
+            raise AccessDeniedError("the data platform rejected the identity")
         if response.is_error:
             logger.error(
                 "Databricks request rejected (HTTP %d): %s",
@@ -148,7 +152,7 @@ def _rows_of(payload: dict[str, Any], statement_id: str) -> list[AccountCustomer
 
     try:
         columns = [col["name"] for col in payload["manifest"]["schema"]["columns"]]
-        positions = {name: columns.index(name) for name in _COLUMNS}
+        positions = {name: columns.index(name) for name in CUSTOMER_COLUMNS}
     except (KeyError, TypeError, ValueError) as err:
         raise UpstreamError("the data platform returned an unexpected result") from err
 

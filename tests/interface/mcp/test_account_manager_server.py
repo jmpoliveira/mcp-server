@@ -14,6 +14,8 @@ from config.settings import Settings
 from src.application.use_cases.get_my_customer import GetMyCustomer
 from src.application.use_cases.list_my_customers import ListMyCustomers
 from src.domain.entities.account_customer import AccountCustomer
+from src.domain.value_objects.account_manager_id import AccountManagerId
+from src.domain.value_objects.caller import Caller
 from src.domain.value_objects.delegated_token import DelegatedToken
 from src.infrastructure.auth.entra_token_verifier import EntraTokenVerifier
 from src.interface.mcp.server import build_account_manager_server
@@ -22,6 +24,7 @@ from tests.auth_helpers import (
     JWKS_URL,
     SERVER_APP_ID,
     TENANT_ID,
+    USER_OID,
     make_token,
     resolve_test_key,
 )
@@ -46,13 +49,6 @@ def settings():
 
 
 @pytest.fixture
-def exchanger():
-    mock = AsyncMock()
-    mock.exchange.return_value = DelegatedToken("t3")
-    return mock
-
-
-@pytest.fixture
 def reader():
     mock = AsyncMock()
     mock.list_owned.return_value = [ATLANTICA]
@@ -61,7 +57,7 @@ def reader():
 
 
 @pytest.fixture
-def server(settings, exchanger, reader):
+def server(settings, reader):
     verifier = EntraTokenVerifier(
         tenant_id=TENANT_ID,
         audience=SERVER_APP_ID,
@@ -73,15 +69,17 @@ def server(settings, exchanger, reader):
         settings,
         settings.account_manager_options,
         verifier,
-        ListMyCustomers(exchanger, reader),
-        GetMyCustomer(exchanger, reader),
+        ListMyCustomers(reader),
+        GetMyCustomer(reader),
     )
 
 
 @pytest.fixture
 def signed_in():
     """Plays the SDK middleware: an authenticated user in the request context."""
-    access = AccessToken(token="t2-token", client_id="agent", scopes=["Customers.Read"])
+    access = AccessToken(
+        token="t2-token", client_id="agent", scopes=["Customers.Read"], subject=USER_OID
+    )
     reset = auth_context_var.set(AuthenticatedUser(access))
     yield
     auth_context_var.reset(reset)
@@ -103,12 +101,14 @@ async def test_exposes_only_the_account_manager_tools(server):
         assert not {"owner", "user", "account_manager", "upn"} & set(tool.inputSchema["properties"])
 
 
-async def test_list_uses_the_callers_token_for_the_exchange(server, signed_in, exchanger):
+async def test_the_caller_comes_from_the_validated_token(server, signed_in, reader):
     result = await call(server, "list_my_customers", {})
 
     assert result.isError is False
     assert result.structuredContent["customers"][0]["id"] == "C-001"
-    exchanger.exchange.assert_awaited_once_with(DelegatedToken("t2-token"))
+    reader.list_owned.assert_awaited_once_with(
+        Caller(AccountManagerId(USER_OID), DelegatedToken("t2-token")), 20
+    )
 
 
 async def test_another_managers_customer_is_reported_as_not_found(server, signed_in):
@@ -120,6 +120,18 @@ async def test_another_managers_customer_is_reported_as_not_found(server, signed
 
 async def test_without_an_authenticated_user_the_tools_fail_closed(server, reader):
     result = await call(server, "list_my_customers", {})
+
+    assert result.isError is True
+    reader.list_owned.assert_not_awaited()
+
+
+async def test_a_token_without_an_object_id_fails_closed(server, reader):
+    access = AccessToken(token="t2-token", client_id="agent", scopes=["Customers.Read"])
+    reset = auth_context_var.set(AuthenticatedUser(access))
+    try:
+        result = await call(server, "list_my_customers", {})
+    finally:
+        auth_context_var.reset(reset)
 
     assert result.isError is True
     reader.list_owned.assert_not_awaited()
