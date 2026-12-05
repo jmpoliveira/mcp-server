@@ -8,6 +8,11 @@ This server sits in the middle of a chain of Microsoft Entra ID access tokens. I
 client (agent) ──T2──► this server ──OBO──► Entra ID ──T3──► this server ──T3──► Azure Databricks
 ```
 
+This is the default `DATA_ACCESS_MODE=delegated`. With `DATA_ACCESS_MODE=service`
+([ADR 0003](adr/0003-service-principal-trusted-subsystem.md)) there is **no T3**: T2 is validated the
+same way, its `oid` becomes the filter of every query, and this server calls Databricks with a token of
+its own service principal (managed identity), which represents no user.
+
 The examples are **decoded payloads with placeholder values**. Real ids (tenant, users, apps) are
 not secrets, but they identify an organisation and its people, so they stay out of a public
 repository. A token is three base64url parts, `header.payload.signature`; only the payload is shown.

@@ -6,7 +6,7 @@
 
 A generic [Model Context Protocol](https://modelcontextprotocol.io) server over **streamable HTTP**, built with Python and the official MCP SDK. It ships with four mock tools (customers and support tickets) and a layered structure so the mocks can be replaced by real systems without touching the tools.
 
-With `AUTH_MODE=entra` it becomes an OAuth resource server for **Microsoft Entra ID** with account-manager tools over **Azure Databricks**: each call runs as the signed-in user (On-Behalf-Of), so a Unity Catalog dynamic view decides which customers they see (see [Authentication and Databricks](#authentication-and-databricks-auth_modeentra)).
+With `AUTH_MODE=entra` it becomes an OAuth resource server for **Microsoft Entra ID** with account-manager tools over **Azure Databricks**: either each call runs as the signed-in user (On-Behalf-Of) and a Unity Catalog dynamic view decides which customers they see, or the server queries as its own service principal and filters by the caller's identity, for account managers who are not Databricks users (see [Authentication and Databricks](#authentication-and-databricks-auth_modeentra)).
 
 ![One trace in Jaeger: agent.run -> tools/list -> tools/call](docs/mcp-server-card.png)
 
@@ -167,7 +167,7 @@ Fields passed with `extra={...}` are added at the end. Errors add `exc_type`, `e
 
 Tracing is off by default. To enable it, set `OTEL_ENABLED=true` and `OTEL_EXPORTER_OTLP_ENDPOINT` (base URL, for example `http://localhost:4318`). Spans are exported over OTLP/HTTP, and every log line carries `trace_id` and `span_id`.
 
-The caller sends its W3C trace context inside the MCP request `_meta` (`traceparent`, optionally `tracestate` and `baggage`). Each tool call becomes a `tools/call <name>` SERVER span, and each tool listing a `tools/list` SERVER span, both continuing that trace, so discovery and execution appear in the same flow. Header propagation is deliberately not used: the MCP client sends all requests from a task created when the connection opens, so a header would attach every call to the same parent.
+The caller sends its W3C trace context inside the MCP request `_meta` (`traceparent`, optionally `tracestate` and `baggage`). Each tool call becomes a `tools/call <name>` SERVER span, and each tool listing a `tools/list` SERVER span, both continuing that trace, so discovery and execution appear in the same flow. With `AUTH_MODE=entra` the account-manager tools add CLIENT child spans: `entra.service_token` (service mode: credential kind, token from cache or identity provider, error code; never the token) and `databricks.sql.statement` (`databricks.statement_id`, rows returned). Header propagation is deliberately not used: the MCP client sends all requests from a task created when the connection opens, so a header would attach every call to the same parent.
 
 **Client note:** the Python MCP SDK's `call_tool` lists tools by itself (without `_meta`) the first time a tool is called in a session, which creates a separate, orphan `tools/list` trace. Avoid it by listing tools explicitly right after `initialize()`, inside a span, passing the context: `session.list_tools(params=PaginatedRequestParams(_meta=PaginatedRequestParams.Meta.model_validate(meta)))`. See `scripts/simulate_agent.py`.
 
@@ -207,14 +207,24 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
 ## Authentication and Databricks (`AUTH_MODE=entra`)
 
 Design and trade-offs: [ADR 0001](docs/adr/0001-entra-auth-obo-databricks.md) (authentication,
-On-Behalf-Of, Databricks API) and [ADR 0002](docs/adr/0002-dynamic-view-for-account-manager-access.md)
-(dynamic view instead of a table row filter). The tokens involved, claim by claim:
-[docs/tokens.md](docs/tokens.md).
+On-Behalf-Of, Databricks API), [ADR 0002](docs/adr/0002-dynamic-view-for-account-manager-access.md)
+(dynamic view instead of a table row filter) and
+[ADR 0003](docs/adr/0003-service-principal-trusted-subsystem.md) (account managers outside Databricks:
+this server as a trusted subsystem). The tokens involved, claim by claim: [docs/tokens.md](docs/tokens.md).
+
+Two data access modes (`DATA_ACCESS_MODE`), same inbound authentication and same tools:
 
 ```
 client ──Bearer T2 (aud: this server)──► /mcp ── EntraTokenVerifier ── SDK scope check (401/403)
-  tool ── TokenExchanger (On-Behalf-Of) ──► T3 (aud: Azure Databricks), same user
-       ── Statement Execution API (Bearer T3) ──► SQL warehouse ── dynamic view (current_user())
+  tool ── Caller (oid from the validated T2) ──► AccountCustomerReader
+
+delegated (default): account managers are Databricks users
+  ── On-Behalf-Of ──► T3 (aud: Azure Databricks), same user
+  ── Statement Execution API (Bearer T3) ──► SQL warehouse ── dynamic view (current_user())
+
+service: account managers are NOT Databricks users
+  ── managed identity / client credentials ──► token of this server's service principal
+  ── Statement Execution API ──► SQL warehouse ── serving view WHERE am_oid = :am_oid
 ```
 
 - **Token validation:** RS256 signature against the tenant's JWKS, issuer, audience (this server's app
@@ -227,15 +237,22 @@ client ──Bearer T2 (aud: this server)──► /mcp ── EntraTokenVerifie
   schema evaluates `current_user()`, and account managers have no grant on the base table
   ([ADR 0002](docs/adr/0002-dynamic-view-for-account-manager-access.md): why not a row filter).
   Tools take no user or owner argument; a customer of another manager is "not found".
-- **Prerequisites:** two Entra app registrations (this server: exposes `Customers.Read`, delegated
+- **Service mode (ADR 0003):** the isolation moves into this server. Every statement of
+  `ServicePrincipalDatabricksCustomerReader` filters by the caller's Entra object id, bound as a named
+  parameter and taken only from the validated token. The service principal can read only the serving
+  view; account managers have no Databricks identity. The service identity is a managed identity in
+  Azure, or an app registration with a client secret for local development (never a person's account).
+- **Prerequisites (delegated mode):** two Entra app registrations (this server: exposes `Customers.Read`, delegated
   `Azure Databricks/user_impersonation`, admin consent, a client secret; a client that requests
   `api://<server-app-id>/Customers.Read`), and a Databricks workspace where the users exist, with the
   dynamic view granted to them and `Can use` on the SQL warehouse.
 
 Configuration (see `.env.example`): `AUTH_MODE=entra`, `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`,
-`ENTRA_CLIENT_SECRET`, `MCP_PUBLIC_URL`, `DATABRICKS_HOST`, `DATABRICKS_WAREHOUSE_ID` (required), and
-`DATABRICKS_CUSTOMERS_TABLE`, `DATABRICKS_STATEMENT_TIMEOUT_SECONDS`, `ENTRA_REQUIRED_SCOPE` (optional).
-The server refuses to start in this mode if a required value is missing.
+`MCP_PUBLIC_URL`, `DATABRICKS_HOST`, `DATABRICKS_WAREHOUSE_ID` (required), `ENTRA_CLIENT_SECRET`
+(required in delegated mode), `DATA_ACCESS_MODE` (`delegated` or `service`), and
+`DATABRICKS_CUSTOMERS_TABLE`, `DATABRICKS_SERVICE_RELATION`, `DATABRICKS_SERVICE_CLIENT_ID`,
+`DATABRICKS_SERVICE_CLIENT_SECRET`, `DATABRICKS_STATEMENT_TIMEOUT_SECONDS`, `ENTRA_REQUIRED_SCOPE`
+(optional). The server refuses to start in this mode if a required value is missing.
 
 End-to-end check as a user (opens the browser to sign in; the token is never printed):
 

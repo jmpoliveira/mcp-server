@@ -31,6 +31,11 @@ _ENV_VARS = (
     "DATABRICKS_SCOPE",
     "DATABRICKS_CUSTOMERS_TABLE",
     "DATABRICKS_STATEMENT_TIMEOUT_SECONDS",
+    "DATA_ACCESS_MODE",
+    "DATABRICKS_SERVICE_RELATION",
+    "DATABRICKS_SERVICE_CLIENT_ID",
+    "DATABRICKS_SERVICE_CLIENT_SECRET",
+    "DATABRICKS_RESOURCE",
 )
 
 
@@ -202,8 +207,58 @@ def test_account_manager_options_derive_the_entra_urls():
     assert options.authority == "https://login.microsoftonline.com/tenant"
     assert options.issuer == "https://login.microsoftonline.com/tenant/v2.0"
     assert options.jwks_url == "https://login.microsoftonline.com/tenant/discovery/v2.0/keys"
+    assert options.client_secret is not None
     assert options.client_secret.get_secret_value() == "s3cr3t-value"
     assert "s3cr3t-value" not in repr(options)
+
+
+def test_delegated_mode_is_the_default():
+    options = _settings(**_ENTRA).account_manager_options
+
+    assert options.data_access_mode == "delegated"
+
+
+def test_service_mode_needs_no_client_secret():
+    values = {**_ENTRA, "data_access_mode": "service"}
+    del values["entra_client_secret"]
+
+    options = _settings(**values).account_manager_options
+
+    assert options.client_secret is None
+    assert options.service_relation == "crm.am_serving.customers_by_am"
+    assert options.service_identity.resource == "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"
+    assert options.service_identity.client_id is None  # system-assigned managed identity
+
+
+def test_delegated_mode_still_requires_the_client_secret():
+    values = dict(_ENTRA)
+    del values["entra_client_secret"]
+
+    with pytest.raises(ValidationError, match="ENTRA_CLIENT_SECRET"):
+        _settings(**values)
+
+
+def test_service_client_secret_requires_its_client_id():
+    with pytest.raises(ValidationError, match="DATABRICKS_SERVICE_CLIENT_ID"):
+        _settings(**_ENTRA, data_access_mode="service", databricks_service_client_secret="x")
+
+
+def test_service_identity_secret_is_hidden():
+    options = _settings(
+        **_ENTRA,
+        data_access_mode="service",
+        databricks_service_client_id="svc-app",
+        databricks_service_client_secret="svc-s3cr3t",
+    ).account_manager_options
+
+    assert options.service_identity.client_id == "svc-app"
+    assert "svc-s3cr3t" not in repr(options)
+
+
+@pytest.mark.parametrize("relation", ["customers_by_am", "crm.am_serving.x; DROP TABLE y"])
+def test_service_relation_must_be_a_plain_three_part_name(relation):
+    with pytest.raises(ValidationError):
+        _settings(databricks_service_relation=relation)
 
 
 def test_account_manager_options_are_refused_in_none_mode():

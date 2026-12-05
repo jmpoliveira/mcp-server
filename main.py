@@ -6,7 +6,8 @@ from types import FrameType
 
 from mcp.server.fastmcp import FastMCP
 
-from config.settings import Settings, get_settings
+from config.settings import AccountManagerOptions, Settings, get_settings
+from src.application.ports.account_customer_reader import AccountCustomerReader
 from src.application.use_cases.create_ticket import CreateTicket
 from src.application.use_cases.get_my_customer import GetMyCustomer
 from src.application.use_cases.get_ticket_info import GetTicketInfo
@@ -14,10 +15,15 @@ from src.application.use_cases.list_my_customers import ListMyCustomers
 from src.application.use_cases.search_customers import SearchCustomers
 from src.application.use_cases.search_tickets import SearchTickets
 from src.infrastructure.auth.entra_token_verifier import EntraTokenVerifier
+from src.infrastructure.auth.msal_service_token_source import MsalServiceTokenSource
 from src.infrastructure.auth.msal_token_exchanger import MsalOnBehalfOfExchanger
-from src.infrastructure.databricks.statement_execution_reader import (
-    DatabricksAccountCustomerReader,
+from src.infrastructure.databricks.delegated_customer_reader import (
+    DelegatedDatabricksCustomerReader,
 )
+from src.infrastructure.databricks.service_principal_customer_reader import (
+    ServicePrincipalDatabricksCustomerReader,
+)
+from src.infrastructure.databricks.statement_client import DatabricksStatementClient
 from src.infrastructure.logging.setup import setup_logging, shutdown_logging
 from src.infrastructure.persistence.in_memory_customer_repository import (
     InMemoryCustomerRepository,
@@ -51,10 +57,10 @@ def build_application(settings: Settings) -> FastMCP:
 
 
 def build_account_manager_application(settings: Settings) -> FastMCP:
-    """AUTH_MODE=entra (ADR 0001): Entra tokens in, On-Behalf-Of to Databricks, per-user data
-    (a dynamic view, ADR 0002).
+    """AUTH_MODE=entra (ADR 0001): Entra tokens in, then the account manager's portfolio from
+    Databricks, either as the user (delegated, ADR 0002) or as this server (service, ADR 0003).
 
-    Nothing here touches the network: JWKS keys and the MSAL client are fetched on first use.
+    Nothing here touches the network: JWKS keys and MSAL clients are created on first use.
     """
     options = settings.account_manager_options
     verifier = EntraTokenVerifier(
@@ -63,24 +69,47 @@ def build_account_manager_application(settings: Settings) -> FastMCP:
         issuer=options.issuer,
         jwks_url=options.jwks_url,
     )
+    reader = build_customer_reader(options)
+    return build_account_manager_server(
+        settings, options, verifier, ListMyCustomers(reader), GetMyCustomer(reader)
+    )
+
+
+def build_customer_reader(options: AccountManagerOptions) -> AccountCustomerReader:
+    """The data access mode decides who Databricks sees and who enforces the portfolio."""
+    client = DatabricksStatementClient(
+        host=options.databricks_host,
+        warehouse_id=options.databricks_warehouse_id,
+        statement_timeout_seconds=options.statement_timeout_seconds,
+    )
+    if options.data_access_mode == "service":
+        identity = options.service_identity
+        tokens = (
+            MsalServiceTokenSource.client_credentials(
+                resource=identity.resource,
+                client_id=identity.client_id,
+                client_secret=identity.client_secret.get_secret_value(),
+                authority=options.authority,
+            )
+            if identity.client_id and identity.client_secret
+            else MsalServiceTokenSource.managed_identity(
+                resource=identity.resource, client_id=identity.client_id
+            )
+        )
+        return ServicePrincipalDatabricksCustomerReader(
+            tokens=tokens, client=client, relation=options.service_relation
+        )
+
+    if options.client_secret is None:  # guaranteed by the settings validation
+        raise ValueError("DATA_ACCESS_MODE=delegated requires ENTRA_CLIENT_SECRET")
     exchanger = MsalOnBehalfOfExchanger(
         client_id=options.client_id,
         client_secret=options.client_secret.get_secret_value(),
         authority=options.authority,
         scope=options.databricks_scope,
     )
-    reader = DatabricksAccountCustomerReader(
-        host=options.databricks_host,
-        warehouse_id=options.databricks_warehouse_id,
-        table=options.customers_table,
-        statement_timeout_seconds=options.statement_timeout_seconds,
-    )
-    return build_account_manager_server(
-        settings,
-        options,
-        verifier,
-        ListMyCustomers(exchanger, reader),
-        GetMyCustomer(exchanger, reader),
+    return DelegatedDatabricksCustomerReader(
+        tokens=exchanger, client=client, relation=options.customers_table
     )
 
 
@@ -103,10 +132,11 @@ def main() -> None:
     try:
         server = build_application(settings)
         logger.info(
-            "Starting MCP server on %s:%d (endpoint /mcp, auth mode %s)",
+            "Starting MCP server on %s:%d (endpoint /mcp, auth mode %s, data access %s)",
             settings.mcp_host,
             settings.mcp_port,
             settings.auth_mode,
+            settings.data_access_mode if settings.auth_mode == "entra" else "mock",
         )
         run_http(server, settings)
     except KeyboardInterrupt:

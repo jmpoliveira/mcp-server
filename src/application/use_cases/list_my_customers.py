@@ -4,8 +4,7 @@ import logging
 
 from src.application.dto.account_customer_dto import AccountCustomerDTO
 from src.application.ports.account_customer_reader import AccountCustomerReader
-from src.application.ports.token_exchanger import TokenExchanger
-from src.domain.value_objects.delegated_token import DelegatedToken
+from src.domain.value_objects.caller import Caller
 
 logger = logging.getLogger(__name__)
 
@@ -13,18 +12,13 @@ MAX_RESULTS_LIMIT = 50
 
 
 class ListMyCustomers:
-    """There is no owner argument: whose customers they are comes only from the token."""
+    """There is no owner argument: whose customers they are comes only from the caller."""
 
-    def __init__(self, tokens: TokenExchanger, customers: AccountCustomerReader) -> None:
-        self._tokens = tokens
+    def __init__(self, customers: AccountCustomerReader) -> None:
         self._customers = customers
 
-    async def execute(
-        self, user_token: DelegatedToken, max_results: int = 20
-    ) -> list[AccountCustomerDTO]:
+    async def execute(self, caller: Caller, max_results: int = 20) -> list[AccountCustomerDTO]:
         limit = max(1, min(max_results, MAX_RESULTS_LIMIT))
-        # On-Behalf-Of: a new token for the data platform, for the same user (never passthrough).
-        data_token = await self._tokens.exchange(user_token)
-        found = await self._customers.list_owned(data_token, limit)
+        found = await self._customers.list_owned(caller, limit)
         logger.info("Account manager customer list returned %d results", len(found))
         return [AccountCustomerDTO.from_entity(customer) for customer in found]

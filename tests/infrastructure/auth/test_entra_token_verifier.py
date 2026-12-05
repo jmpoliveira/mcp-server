@@ -59,6 +59,7 @@ async def test_splits_several_scopes(verifier):
         pytest.param({"nbf": int(time.time()) + 3600}, id="not yet valid"),
         pytest.param({"tid": "99999999-9999-9999-9999-999999999999"}, id="other tenant"),
         pytest.param({"tid": None}, id="no tenant"),
+        pytest.param({"oid": None}, id="no object id"),
         pytest.param({"scp": None, "roles": ["Customers.Read.All"]}, id="application-only token"),
         pytest.param({"scp": "  "}, id="empty scope"),
     ],

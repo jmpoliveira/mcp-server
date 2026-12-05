@@ -23,6 +23,8 @@ dependencies = [
     "pyjwt[crypto]>=2.15,<3",
     "msal>=1.39,<2",
     "httpx>=0.28,<1",
+    # MSAL's HTTP client, passed explicitly to its managed identity client (ADR 0003)
+    "requests>=2.32,<3",
 ]
 
 [project.optional-dependencies]

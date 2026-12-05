@@ -38,8 +38,9 @@ main.py                 composition root: the only place that knows every layer
 config/settings.py      pydantic-settings; config/logging.json is the logging template
 src/domain/             entities, value objects, errors (no framework or outer-layer imports)
 src/application/        ports (protocols), DTOs, use cases
-src/infrastructure/     in-memory repositories + mock data, Entra auth (verifier, OBO),
-                        Databricks reader, logging, telemetry
+src/infrastructure/     in-memory repositories + mock data, Entra auth (verifier, OBO, service
+                        token), Databricks readers (delegated, service principal), logging,
+                        telemetry
 src/interface/mcp/      FastMCP server, tools, tracing, runner
 ```
 
@@ -79,8 +80,11 @@ src/interface/mcp/      FastMCP server, tools, tracing, runner
   with context (`raise ... from err`). Domain errors are mapped to tool errors, not stack traces.
 - Never commit secrets. `.env` is git-ignored; `.env.example` documents every variable.
 - `AUTH_MODE=none` (default) has no authentication: mock tools only, never expose it publicly.
-  `AUTH_MODE=entra` validates Entra ID tokens, exchanges them On-Behalf-Of and reads Databricks
-  as the user (docs/adr/0001-entra-auth-obo-databricks.md). Never log tokens; never add a tool
+  `AUTH_MODE=entra` validates Entra ID tokens. `DATA_ACCESS_MODE=delegated` (default) exchanges
+  them On-Behalf-Of and reads Databricks as the user (docs/adr/0001, 0002);
+  `DATA_ACCESS_MODE=service` reads as this server's service principal and the adapter filters by
+  the caller's object id (docs/adr/0003): in that mode the adapter IS the isolation boundary, so
+  every statement must carry the `am_oid` parameter. Never log tokens; never add a tool
   argument that names a user or owner (identity comes only from the validated token).
 - Before making a repository public, check files and git history for secrets, personal data
   and machine-specific paths.

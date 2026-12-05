@@ -11,6 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 Environment = Literal["local", "development", "production"]
 LogFormat = Literal["console", "json"]
 AuthMode = Literal["none", "entra"]
+DataAccessMode = Literal["delegated", "service"]
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 # catalog.schema.name (table or view): interpolated into SQL, so nothing else is allowed.
 _TABLE_NAME = re.compile(r"^[A-Za-z0-9_]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$")
@@ -19,20 +20,36 @@ _HOSTNAME = re.compile(r"^[A-Za-z0-9.-]+$")
 _ENTRA_REQUIRED = {
     "entra_tenant_id": "ENTRA_TENANT_ID",
     "entra_client_id": "ENTRA_CLIENT_ID",
-    "entra_client_secret": "ENTRA_CLIENT_SECRET",
     "mcp_public_url": "MCP_PUBLIC_URL",
     "databricks_host": "DATABRICKS_HOST",
     "databricks_warehouse_id": "DATABRICKS_WAREHOUSE_ID",
 }
+# Extra settings per data access mode (ADR 0003).
+_DELEGATED_REQUIRED = {"entra_client_secret": "ENTRA_CLIENT_SECRET"}
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceIdentityOptions:
+    """This server's own identity for Databricks in DATA_ACCESS_MODE=service (ADR 0003).
+
+    ``client_secret`` set: client credentials of the app ``client_id`` (local development).
+    Otherwise a managed identity: user-assigned when ``client_id`` is set, else system-assigned.
+    """
+
+    client_id: str | None
+    client_secret: SecretStr | None
+    resource: str
 
 
 @dataclass(frozen=True, slots=True)
 class AccountManagerOptions:
-    """Everything AUTH_MODE=entra needs, with no optional values left (ADR 0001)."""
+    """Everything AUTH_MODE=entra needs (ADR 0001, ADR 0003)."""
 
+    data_access_mode: DataAccessMode
     tenant_id: str
     client_id: str
-    client_secret: SecretStr
+    # Only for DATA_ACCESS_MODE=delegated (the On-Behalf-Of exchange).
+    client_secret: SecretStr | None
     required_scope: str
     authority: str
     issuer: str
@@ -43,6 +60,8 @@ class AccountManagerOptions:
     databricks_scope: str
     customers_table: str
     statement_timeout_seconds: int
+    service_relation: str
+    service_identity: ServiceIdentityOptions
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,10 +139,15 @@ class Settings(BaseSettings):
     # Authentication (ADR 0001). "none": the mock support tools, no token (demo, agent evals).
     # "entra": Microsoft Entra ID bearer tokens and the account-manager tools over Databricks.
     auth_mode: AuthMode = "none"
+    # AUTH_MODE=entra only. "delegated": queries run as the account manager (On-Behalf-Of,
+    # ADR 0001/0002). "service": account managers are not Databricks users; queries run as this
+    # server's service identity and this server filters by the caller's object id (ADR 0003).
+    data_access_mode: DataAccessMode = "delegated"
     entra_authority_host: str = "https://login.microsoftonline.com"
     entra_tenant_id: str | None = None
     # This server's app registration: the audience of the tokens it accepts and the OBO client.
     entra_client_id: str | None = None
+    # Only DATA_ACCESS_MODE=delegated needs it (On-Behalf-Of).
     entra_client_secret: SecretStr | None = None
     # Short form, as it appears in the token's scp claim.
     entra_required_scope: str = "Customers.Read"
@@ -141,11 +165,20 @@ class Settings(BaseSettings):
     # Statement Execution API wait_timeout: 5 to 50 seconds.
     databricks_statement_timeout_seconds: int = Field(default=30, ge=5, le=50)
 
-    @field_validator("databricks_customers_table")
+    # DATA_ACCESS_MODE=service (ADR 0003). The serving view with an am_oid column.
+    databricks_service_relation: str = "crm.am_serving.customers_by_am"
+    # This server's Databricks identity. Client id + secret: an app registration (local only).
+    # Client id alone: a user-assigned managed identity. Neither: system-assigned managed identity.
+    databricks_service_client_id: str | None = None
+    databricks_service_client_secret: SecretStr | None = None
+    # Azure Databricks first-party application (resource of the service token).
+    databricks_resource: str = "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"
+
+    @field_validator("databricks_customers_table", "databricks_service_relation")
     @classmethod
     def _validate_table(cls, value: str) -> str:
         if not _TABLE_NAME.fullmatch(value):
-            raise ValueError("DATABRICKS_CUSTOMERS_TABLE must be catalog.schema.name")
+            raise ValueError("Databricks relations must be catalog.schema.name")
         return value
 
     @field_validator("databricks_host")
@@ -159,9 +192,19 @@ class Settings(BaseSettings):
     def _require_entra_settings(self) -> "Settings":
         if self.auth_mode != "entra":
             return self
-        missing = [env for field, env in _ENTRA_REQUIRED.items() if not getattr(self, field)]
+        required = dict(_ENTRA_REQUIRED)
+        if self.data_access_mode == "delegated":
+            required.update(_DELEGATED_REQUIRED)
+        missing = [env for field, env in required.items() if not getattr(self, field)]
         if missing:
-            raise ValueError(f"AUTH_MODE=entra requires {', '.join(missing)}")
+            raise ValueError(
+                f"AUTH_MODE=entra (DATA_ACCESS_MODE={self.data_access_mode}) requires "
+                f"{', '.join(missing)}"
+            )
+        if self.databricks_service_client_secret and not self.databricks_service_client_id:
+            raise ValueError(
+                "DATABRICKS_SERVICE_CLIENT_SECRET requires DATABRICKS_SERVICE_CLIENT_ID"
+            )
         return self
 
     @field_validator("log_level")
@@ -208,7 +251,6 @@ class Settings(BaseSettings):
             self.auth_mode != "entra"
             or self.entra_tenant_id is None
             or self.entra_client_id is None
-            or self.entra_client_secret is None
             or self.mcp_public_url is None
             or self.databricks_host is None
             or self.databricks_warehouse_id is None
@@ -216,6 +258,7 @@ class Settings(BaseSettings):
             raise ValueError("account_manager_options needs AUTH_MODE=entra and its settings")
         tenant_base = f"{self.entra_authority_host.rstrip('/')}/{self.entra_tenant_id}"
         return AccountManagerOptions(
+            data_access_mode=self.data_access_mode,
             tenant_id=self.entra_tenant_id,
             client_id=self.entra_client_id,
             client_secret=self.entra_client_secret,
@@ -229,6 +272,12 @@ class Settings(BaseSettings):
             databricks_scope=self.databricks_scope,
             customers_table=self.databricks_customers_table,
             statement_timeout_seconds=self.databricks_statement_timeout_seconds,
+            service_relation=self.databricks_service_relation,
+            service_identity=ServiceIdentityOptions(
+                client_id=self.databricks_service_client_id,
+                client_secret=self.databricks_service_client_secret,
+                resource=self.databricks_resource,
+            ),
         )
 
 

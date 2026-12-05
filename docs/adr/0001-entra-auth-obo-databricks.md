@@ -1,7 +1,10 @@
 # ADR 0001: Entra ID authentication, On-Behalf-Of and Databricks for account-manager tools
 
 Status: accepted (2026-11-29). Amended by [ADR 0002](0002-dynamic-view-for-account-manager-access.md):
-the isolation moved from a row filter on the base table to a dynamic view.
+the isolation moved from a row filter on the base table to a dynamic view. Amended by
+[ADR 0003](0003-service-principal-trusted-subsystem.md): a second data access mode (`service`) for account
+managers who are not Databricks users; the On-Behalf-Of exchange moved from the use cases into the
+delegated reader adapter.
 
 ## Context
 
