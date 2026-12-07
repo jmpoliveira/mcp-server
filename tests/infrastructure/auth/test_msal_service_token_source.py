@@ -1,3 +1,4 @@
+import time
 from unittest.mock import MagicMock
 
 import msal
@@ -6,6 +7,7 @@ from opentelemetry.trace import SpanKind, StatusCode
 
 from src.domain.errors import UpstreamError
 from src.infrastructure.auth import msal_service_token_source as module
+from src.infrastructure.auth.http_session import TimeoutSession
 from src.infrastructure.auth.msal_service_token_source import MsalServiceTokenSource
 
 RESOURCE = "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"
@@ -18,7 +20,8 @@ def source_returning(result=None, error: Exception | None = None):
     else:
         client.acquire.return_value = result
     factory = MagicMock(return_value=client)
-    return MsalServiceTokenSource(kind="test", client_factory=factory), factory, client
+    source = MsalServiceTokenSource(kind="test", client_factory=factory, timeout_seconds=10)
+    return source, factory, client
 
 
 async def test_returns_the_access_token():
@@ -102,10 +105,15 @@ def test_managed_identity_is_system_assigned_without_a_client_id(monkeypatch):
     created = MagicMock()
     monkeypatch.setattr(module.msal, "ManagedIdentityClient", created)
 
-    MsalServiceTokenSource.managed_identity(resource=RESOURCE, client_id=None)._acquire()
+    MsalServiceTokenSource.managed_identity(
+        resource=RESOURCE, client_id=None, timeout_seconds=7
+    )._acquire()
 
     identity = created.call_args.args[0]
     assert isinstance(identity, msal.SystemAssignedManagedIdentity)
+    http_client = created.call_args.kwargs["http_client"]
+    assert isinstance(http_client, TimeoutSession)
+    assert http_client._timeout_seconds == 7
     created.return_value.acquire_token_for_client.assert_called_once_with(resource=RESOURCE)
 
 
@@ -113,7 +121,9 @@ def test_managed_identity_is_user_assigned_with_a_client_id(monkeypatch):
     created = MagicMock()
     monkeypatch.setattr(module.msal, "ManagedIdentityClient", created)
 
-    MsalServiceTokenSource.managed_identity(resource=RESOURCE, client_id="mi-client")._acquire()
+    MsalServiceTokenSource.managed_identity(
+        resource=RESOURCE, client_id="mi-client", timeout_seconds=7
+    )._acquire()
 
     identity = created.call_args.args[0]
     assert isinstance(identity, msal.UserAssignedManagedIdentity)
@@ -124,14 +134,35 @@ def test_client_credentials_ask_for_the_default_scope_of_databricks(monkeypatch)
     monkeypatch.setattr(module.msal, "ConfidentialClientApplication", created)
 
     MsalServiceTokenSource.client_credentials(
-        resource=RESOURCE, client_id="app", client_secret="s3cr3t-value", authority="https://a/t"
+        resource=RESOURCE,
+        client_id="app",
+        client_secret="s3cr3t-value",
+        authority="https://a/t",
+        timeout_seconds=7,
     )._acquire()
 
     assert created.call_args.args == ("app",)
     assert created.call_args.kwargs == {
         "client_credential": "s3cr3t-value",
         "authority": "https://a/t",
+        "timeout": 7,
     }
     created.return_value.acquire_token_for_client.assert_called_once_with(
         scopes=[f"{RESOURCE}/.default"]
     )
+
+
+async def test_an_unanswered_identity_endpoint_times_out_and_marks_the_span(span_exporter):
+    # Arrange: the identity endpoint never answers (the call outlives the timeout)
+    client = MagicMock()
+    client.acquire.side_effect = lambda: time.sleep(0.5) or {}
+    source = MsalServiceTokenSource(
+        kind="test", client_factory=lambda: client, timeout_seconds=0.05
+    )
+
+    # Act / Assert
+    with pytest.raises(UpstreamError, match="in time"):
+        await source.token()
+    (span,) = span_exporter.get_finished_spans()
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.attributes["error.type"] == "TimeoutError"

@@ -9,7 +9,9 @@ Implements ``ServiceTokenSource``. Two flows, both for a non-human identity:
 There is deliberately no Azure CLI fallback: a developer's own account must never become the
 identity that reads every portfolio. MSAL keeps the token in its in-memory cache and renews it
 before it expires; the client is created lazily, so wiring touches no network. MSAL is
-synchronous: calls run in a worker thread.
+synchronous: calls run in a worker thread, bounded twice: every HTTP request has a timeout (so
+the thread ends) and the whole acquisition is awaited with the same limit (so the caller never
+waits longer, even if MSAL makes several requests).
 
 Each call is an ``entra.service_token`` span (credential kind, cache or identity provider,
 error code), so an expired secret or a missing managed identity shows up in the trace next to
@@ -23,11 +25,11 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 import msal
-import requests
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 
 from src.domain.errors import UpstreamError
+from src.infrastructure.auth.http_session import TimeoutSession
 
 logger = logging.getLogger(__name__)
 _tracer = trace.get_tracer("mcp-server.infrastructure")
@@ -38,13 +40,15 @@ class _TokenClient(Protocol):
 
 
 class _ManagedIdentity:
-    def __init__(self, resource: str, client_id: str | None) -> None:
+    def __init__(self, resource: str, client_id: str | None, timeout_seconds: float) -> None:
         identity: msal.SystemAssignedManagedIdentity | msal.UserAssignedManagedIdentity = (
             msal.UserAssignedManagedIdentity(client_id=client_id)
             if client_id
             else msal.SystemAssignedManagedIdentity()
         )
-        self._client = msal.ManagedIdentityClient(identity, http_client=requests.Session())
+        self._client = msal.ManagedIdentityClient(
+            identity, http_client=TimeoutSession(timeout_seconds)
+        )
         self._resource = resource
 
     def acquire(self) -> dict[str, Any]:
@@ -52,9 +56,19 @@ class _ManagedIdentity:
 
 
 class _ClientCredentials:
-    def __init__(self, resource: str, client_id: str, client_secret: str, authority: str) -> None:
+    def __init__(
+        self,
+        resource: str,
+        client_id: str,
+        client_secret: str,
+        authority: str,
+        timeout_seconds: float,
+    ) -> None:
         self._app = msal.ConfidentialClientApplication(
-            client_id, client_credential=client_secret, authority=authority
+            client_id,
+            client_credential=client_secret,
+            authority=authority,
+            timeout=timeout_seconds,
         )
         self._scopes = [f"{resource}/.default"]
 
@@ -64,28 +78,42 @@ class _ClientCredentials:
 
 
 class MsalServiceTokenSource:
-    def __init__(self, *, kind: str, client_factory: Callable[[], _TokenClient]) -> None:
+    def __init__(
+        self, *, kind: str, client_factory: Callable[[], _TokenClient], timeout_seconds: float
+    ) -> None:
         self._kind = kind  # for logs: "managed identity" or "client credentials"
         self._factory = client_factory
+        self._timeout_seconds = timeout_seconds
         self._client: _TokenClient | None = None
         self._lock = threading.Lock()
 
     @classmethod
-    def managed_identity(cls, *, resource: str, client_id: str | None) -> "MsalServiceTokenSource":
+    def managed_identity(
+        cls, *, resource: str, client_id: str | None, timeout_seconds: float
+    ) -> "MsalServiceTokenSource":
         """System-assigned when ``client_id`` is None, user-assigned otherwise."""
         return cls(
-            kind="managed identity", client_factory=lambda: _ManagedIdentity(resource, client_id)
+            kind="managed identity",
+            client_factory=lambda: _ManagedIdentity(resource, client_id, timeout_seconds),
+            timeout_seconds=timeout_seconds,
         )
 
     @classmethod
     def client_credentials(
-        cls, *, resource: str, client_id: str, client_secret: str, authority: str
+        cls,
+        *,
+        resource: str,
+        client_id: str,
+        client_secret: str,
+        authority: str,
+        timeout_seconds: float,
     ) -> "MsalServiceTokenSource":
         return cls(
             kind="client credentials",
             client_factory=lambda: _ClientCredentials(
-                resource, client_id, client_secret, authority
+                resource, client_id, client_secret, authority, timeout_seconds
             ),
+            timeout_seconds=timeout_seconds,
         )
 
     def _acquire(self) -> dict[str, Any]:
@@ -99,7 +127,17 @@ class MsalServiceTokenSource:
         with _tracer.start_as_current_span("entra.service_token", kind=SpanKind.CLIENT) as span:
             span.set_attribute("entra.credential.kind", self._kind)
             try:
-                result = await asyncio.to_thread(self._acquire)
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(self._acquire), timeout=self._timeout_seconds
+                )
+            except TimeoutError as err:
+                span.set_attribute("error.type", "TimeoutError")
+                logger.error(
+                    "Service token (%s) not acquired within %s s",
+                    self._kind,
+                    self._timeout_seconds,
+                )
+                raise UpstreamError("the data platform identity did not answer in time") from err
             except (OSError, ValueError) as err:
                 # Network failures (requests raises OSError subclasses), authority discovery
                 # problems, and msal.ManagedIdentityError (a ValueError: no managed identity here).

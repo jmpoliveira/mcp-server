@@ -31,7 +31,8 @@ class MsalOnBehalfOfExchanger:
 
     One MSAL application is created lazily and reused, so its in-memory token cache serves
     repeated calls of the same user (keyed by the incoming assertion) and no network call
-    happens at start-up. MSAL is synchronous: calls run in a worker thread.
+    happens at start-up. MSAL is synchronous: calls run in a worker thread, with an HTTP
+    timeout on every request and the whole exchange awaited with the same limit.
     """
 
     def __init__(
@@ -41,12 +42,17 @@ class MsalOnBehalfOfExchanger:
         client_secret: str,
         authority: str,
         scope: str,
+        timeout_seconds: float,
         client_factory: Callable[[], OboClient] | None = None,
     ) -> None:
         self._scope = scope
+        self._timeout_seconds = timeout_seconds
         self._factory: Callable[[], OboClient] = client_factory or (
             lambda: msal.ConfidentialClientApplication(
-                client_id, client_credential=client_secret, authority=authority
+                client_id,
+                client_credential=client_secret,
+                authority=authority,
+                timeout=timeout_seconds,
             )
         )
         self._client: OboClient | None = None
@@ -65,7 +71,12 @@ class MsalOnBehalfOfExchanger:
 
     async def exchange(self, user_token: DelegatedToken) -> DelegatedToken:
         try:
-            result = await asyncio.to_thread(self._acquire, user_token.value)
+            result = await asyncio.wait_for(
+                asyncio.to_thread(self._acquire, user_token.value), timeout=self._timeout_seconds
+            )
+        except TimeoutError as err:
+            logger.error("On-Behalf-Of exchange not answered within %s s", self._timeout_seconds)
+            raise UpstreamError("the identity provider did not answer in time") from err
         except (OSError, ValueError) as err:
             # requests (used by MSAL) raises OSError subclasses for network failures;
             # ValueError covers authority discovery problems.

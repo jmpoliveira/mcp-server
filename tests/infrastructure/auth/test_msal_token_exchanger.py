@@ -1,3 +1,4 @@
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -15,6 +16,7 @@ def exchanger_with(client):
         client_secret="secret",
         authority="https://login.microsoftonline.com/tenant",
         scope=SCOPE,
+        timeout_seconds=10,
         client_factory=lambda: client,
     )
 
@@ -37,7 +39,12 @@ async def test_creates_the_msal_client_once_and_lazily():
     client.acquire_token_on_behalf_of.return_value = {"access_token": "t3"}
     factory = MagicMock(return_value=client)
     exchanger = MsalOnBehalfOfExchanger(
-        client_id="app", client_secret="s", authority="a", scope=SCOPE, client_factory=factory
+        client_id="app",
+        client_secret="s",
+        authority="a",
+        scope=SCOPE,
+        timeout_seconds=10,
+        client_factory=factory,
     )
     factory.assert_not_called()  # no network at start-up
 
@@ -84,3 +91,35 @@ async def test_never_logs_either_token(caplog):
         await exchanger_with(client).exchange(DelegatedToken("incoming-secret-token"))
 
     assert "incoming-secret-token" not in caplog.text
+
+
+async def test_an_unanswered_exchange_times_out_as_upstream_error():
+    # Arrange: Entra ID never answers (the call outlives the timeout)
+    client = MagicMock()
+    client.acquire_token_on_behalf_of.side_effect = lambda **_: time.sleep(0.5) or {}
+    exchanger = MsalOnBehalfOfExchanger(
+        client_id="app",
+        client_secret="s",
+        authority="a",
+        scope=SCOPE,
+        timeout_seconds=0.05,
+        client_factory=lambda: client,
+    )
+
+    # Act / Assert
+    with pytest.raises(UpstreamError, match="in time"):
+        await exchanger.exchange(DelegatedToken("t2"))
+
+
+def test_the_msal_client_gets_the_http_timeout(monkeypatch):
+    created = MagicMock()
+    monkeypatch.setattr(
+        "src.infrastructure.auth.msal_token_exchanger.msal.ConfidentialClientApplication", created
+    )
+    exchanger = MsalOnBehalfOfExchanger(
+        client_id="app", client_secret="s", authority="a", scope=SCOPE, timeout_seconds=7
+    )
+
+    exchanger._get_client()
+
+    assert created.call_args.kwargs["timeout"] == 7

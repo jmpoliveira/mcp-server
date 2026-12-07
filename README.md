@@ -251,8 +251,14 @@ Configuration (see `.env.example`): `AUTH_MODE=entra`, `ENTRA_TENANT_ID`, `ENTRA
 `MCP_PUBLIC_URL`, `DATABRICKS_HOST`, `DATABRICKS_WAREHOUSE_ID` (required), `ENTRA_CLIENT_SECRET`
 (required in delegated mode), `DATA_ACCESS_MODE` (`delegated` or `service`), and
 `DATABRICKS_CUSTOMERS_TABLE`, `DATABRICKS_SERVICE_RELATION`, `DATABRICKS_SERVICE_CLIENT_ID`,
-`DATABRICKS_SERVICE_CLIENT_SECRET`, `DATABRICKS_STATEMENT_TIMEOUT_SECONDS`, `ENTRA_REQUIRED_SCOPE`
-(optional). The server refuses to start in this mode if a required value is missing.
+`DATABRICKS_SERVICE_CLIENT_SECRET`, `DATABRICKS_STATEMENT_TIMEOUT_SECONDS`, `ENTRA_REQUIRED_SCOPE`,
+`ENTRA_TOKEN_TIMEOUT_SECONDS`, `MCP_TOOL_TIMEOUT_SECONDS` (optional). The server refuses to start in
+this mode if a required value is missing.
+
+Every external call is bounded, so a silent dependency becomes a tool error instead of a hanging
+client: token requests (`ENTRA_TOKEN_TIMEOUT_SECONDS`, default 10 s: an HTTP timeout on each request
+and a limit on the whole acquisition), Databricks statements (`wait_timeout` plus a 10 s HTTP margin),
+and the whole tool call (`MCP_TOOL_TIMEOUT_SECONDS`, default 60 s).
 
 End-to-end check as a user (opens the browser to sign in; the token is never printed):
 
