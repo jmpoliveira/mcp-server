@@ -82,5 +82,7 @@ def build_account_manager_server(
         validate_token_resource=False,
     )
     server = _new_server(settings, token_verifier=token_verifier, auth=auth)
-    register_account_manager_tools(server, list_my_customers, get_my_customer)
+    register_account_manager_tools(
+        server, list_my_customers, get_my_customer, timeout_seconds=options.tool_timeout_seconds
+    )
     return server

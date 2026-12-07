@@ -36,6 +36,8 @@ _ENV_VARS = (
     "DATABRICKS_SERVICE_CLIENT_ID",
     "DATABRICKS_SERVICE_CLIENT_SECRET",
     "DATABRICKS_RESOURCE",
+    "ENTRA_TOKEN_TIMEOUT_SECONDS",
+    "MCP_TOOL_TIMEOUT_SECONDS",
 )
 
 
@@ -259,6 +261,24 @@ def test_service_identity_secret_is_hidden():
 def test_service_relation_must_be_a_plain_three_part_name(relation):
     with pytest.raises(ValidationError):
         _settings(databricks_service_relation=relation)
+
+
+def test_timeouts_have_safe_defaults():
+    options = _settings(**_ENTRA).account_manager_options
+
+    assert (options.token_timeout_seconds, options.tool_timeout_seconds) == (10, 60)
+
+
+def test_the_tool_timeout_must_leave_room_for_its_steps():
+    # 30 s statement + 10 s HTTP margin + 10 s token = 50 s needed
+    with pytest.raises(ValidationError, match="MCP_TOOL_TIMEOUT_SECONDS must be at least 50"):
+        _settings(**_ENTRA, mcp_tool_timeout_seconds=45)
+
+
+@pytest.mark.parametrize("seconds", [0, 61])
+def test_token_timeout_is_bounded(seconds):
+    with pytest.raises(ValidationError):
+        _settings(entra_token_timeout_seconds=seconds)
 
 
 def test_account_manager_options_are_refused_in_none_mode():

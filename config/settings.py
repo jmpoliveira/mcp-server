@@ -62,6 +62,8 @@ class AccountManagerOptions:
     statement_timeout_seconds: int
     service_relation: str
     service_identity: ServiceIdentityOptions
+    token_timeout_seconds: int
+    tool_timeout_seconds: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +166,11 @@ class Settings(BaseSettings):
     databricks_customers_table: str = "crm.am_serving.my_customers"
     # Statement Execution API wait_timeout: 5 to 50 seconds.
     databricks_statement_timeout_seconds: int = Field(default=30, ge=5, le=50)
+    # Every token request (On-Behalf-Of, managed identity, client credentials): a stuck identity
+    # endpoint becomes an error after this many seconds instead of a hanging tool call.
+    entra_token_timeout_seconds: int = Field(default=10, ge=1, le=60)
+    # Whole tool call, token and query included. Must leave room for both (validated below).
+    mcp_tool_timeout_seconds: int = Field(default=60, ge=5, le=300)
 
     # DATA_ACCESS_MODE=service (ADR 0003). The serving view with an am_oid column.
     databricks_service_relation: str = "crm.am_serving.customers_by_am"
@@ -200,6 +207,13 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"AUTH_MODE=entra (DATA_ACCESS_MODE={self.data_access_mode}) requires "
                 f"{', '.join(missing)}"
+            )
+        # Databricks HTTP calls wait up to the statement timeout plus a 10 s margin.
+        needed = self.databricks_statement_timeout_seconds + 10 + self.entra_token_timeout_seconds
+        if self.mcp_tool_timeout_seconds < needed:
+            raise ValueError(
+                f"MCP_TOOL_TIMEOUT_SECONDS must be at least {needed} (statement timeout + 10 + "
+                "ENTRA_TOKEN_TIMEOUT_SECONDS), or tools would give up before their own steps"
             )
         if self.databricks_service_client_secret and not self.databricks_service_client_id:
             raise ValueError(
@@ -278,6 +292,8 @@ class Settings(BaseSettings):
                 client_secret=self.databricks_service_client_secret,
                 resource=self.databricks_resource,
             ),
+            token_timeout_seconds=self.entra_token_timeout_seconds,
+            tool_timeout_seconds=self.mcp_tool_timeout_seconds,
         )
 
 

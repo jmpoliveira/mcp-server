@@ -90,10 +90,13 @@ def build_customer_reader(options: AccountManagerOptions) -> AccountCustomerRead
                 client_id=identity.client_id,
                 client_secret=identity.client_secret.get_secret_value(),
                 authority=options.authority,
+                timeout_seconds=options.token_timeout_seconds,
             )
             if identity.client_id and identity.client_secret
             else MsalServiceTokenSource.managed_identity(
-                resource=identity.resource, client_id=identity.client_id
+                resource=identity.resource,
+                client_id=identity.client_id,
+                timeout_seconds=options.token_timeout_seconds,
             )
         )
         return ServicePrincipalDatabricksCustomerReader(
@@ -107,6 +110,7 @@ def build_customer_reader(options: AccountManagerOptions) -> AccountCustomerRead
         client_secret=options.client_secret.get_secret_value(),
         authority=options.authority,
         scope=options.databricks_scope,
+        timeout_seconds=options.token_timeout_seconds,
     )
     return DelegatedDatabricksCustomerReader(
         tokens=exchanger, client=client, relation=options.customers_table
