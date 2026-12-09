@@ -1,5 +1,5 @@
 # ---- Build stage: build wheels for the project and its dependencies ----
-FROM python:3.12-slim AS builder
+FROM python:3.13-slim AS builder
 WORKDIR /build
 COPY pyproject.toml README.md ./
 COPY config ./config
@@ -7,7 +7,7 @@ COPY src ./src
 RUN pip wheel --no-cache-dir --wheel-dir /wheels .
 
 # ---- Runtime stage: install from the wheels only ----
-FROM python:3.12-slim
+FROM python:3.13-slim
 WORKDIR /app
 COPY --from=builder /wheels /wheels
 RUN pip install --no-cache-dir --no-index --find-links=/wheels mcp-server \
