@@ -1,0 +1,34 @@
+# Example overlay with placeholders. Copy this folder to overlays/local (git-ignored), fill in the
+# real values there and apply that copy: kubectl apply -k deploy/kubernetes/overlays/local
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Generators and resources declared in this overlay need the namespace too: the base sets it
+# only on what the base itself declares.
+namespace: mcp-server
+
+resources:
+  - ../../base
+
+# The image built from main and pushed to the registry; the tag is the short commit SHA.
+images:
+  - name: mcp-server
+    newName: myregistry.azurecr.io/mcp-server
+    newTag: "0000000"
+
+# Tenant-specific settings (see tenant.env).
+configMapGenerator:
+  - name: mcp-server-tenant
+    envs:
+      - tenant.env
+
+# Client id of the user-assigned managed identity that has the federated credential.
+# Keep it equal to DATABRICKS_SERVICE_CLIENT_ID in tenant.env.
+patches:
+  - target:
+      kind: ServiceAccount
+      name: mcp-server
+    patch: |-
+      - op: replace
+        path: /metadata/annotations/azure.workload.identity~1client-id
+        value: "00000000-0000-0000-0000-000000000000"
