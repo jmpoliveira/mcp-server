@@ -38,6 +38,8 @@ _ENV_VARS = (
     "DATABRICKS_RESOURCE",
     "ENTRA_TOKEN_TIMEOUT_SECONDS",
     "MCP_TOOL_TIMEOUT_SECONDS",
+    "DATABRICKS_SERVICE_FEDERATED_TOKEN_FILE",
+    "AZURE_FEDERATED_TOKEN_FILE",
 )
 
 
@@ -261,6 +263,41 @@ def test_service_identity_secret_is_hidden():
 def test_service_relation_must_be_a_plain_three_part_name(relation):
     with pytest.raises(ValidationError):
         _settings(databricks_service_relation=relation)
+
+
+def _service(**values):
+    base = {**_ENTRA, "data_access_mode": "service"}
+    del base["entra_client_secret"]
+    return _settings(**base, **values)
+
+
+def test_the_aks_webhook_variable_selects_workload_identity(monkeypatch):
+    # The workload identity webhook injects AZURE_FEDERATED_TOKEN_FILE into the pod.
+    monkeypatch.setenv(
+        "AZURE_FEDERATED_TOKEN_FILE", "/var/run/secrets/azure/tokens/azure-identity-token"
+    )
+
+    identity = _service(
+        databricks_service_client_id="mi-client"
+    ).account_manager_options.service_identity
+
+    assert (
+        str(identity.federated_token_file) == "/var/run/secrets/azure/tokens/azure-identity-token"
+    )
+
+
+def test_workload_identity_requires_the_client_id():
+    with pytest.raises(ValidationError, match="requires DATABRICKS_SERVICE_CLIENT_ID"):
+        _service(databricks_service_federated_token_file="/tmp/token")
+
+
+def test_a_secret_and_a_federated_token_file_are_exclusive():
+    with pytest.raises(ValidationError, match="not both"):
+        _service(
+            databricks_service_client_id="app",
+            databricks_service_client_secret="s3cr3t-value",
+            databricks_service_federated_token_file="/tmp/token",
+        )
 
 
 def test_timeouts_have_safe_defaults():

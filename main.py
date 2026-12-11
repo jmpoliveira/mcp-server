@@ -75,6 +75,31 @@ def build_account_manager_application(settings: Settings) -> FastMCP:
     )
 
 
+def build_service_token_source(options: AccountManagerOptions) -> MsalServiceTokenSource:
+    """This server's own Databricks identity, one flow per host (ADR 0003; azure-infra 0004/5)."""
+    identity = options.service_identity
+    timeout = options.token_timeout_seconds
+    if identity.client_id and identity.client_secret:  # local development
+        return MsalServiceTokenSource.client_credentials(
+            resource=identity.resource,
+            client_id=identity.client_id,
+            client_secret=identity.client_secret.get_secret_value(),
+            authority=options.authority,
+            timeout_seconds=timeout,
+        )
+    if identity.client_id and identity.federated_token_file:  # AKS workload identity
+        return MsalServiceTokenSource.workload_identity(
+            resource=identity.resource,
+            client_id=identity.client_id,
+            token_file=identity.federated_token_file,
+            authority=options.authority,
+            timeout_seconds=timeout,
+        )
+    return MsalServiceTokenSource.managed_identity(  # Azure Container Apps
+        resource=identity.resource, client_id=identity.client_id, timeout_seconds=timeout
+    )
+
+
 def build_customer_reader(options: AccountManagerOptions) -> AccountCustomerReader:
     """The data access mode decides who Databricks sees and who enforces the portfolio."""
     client = DatabricksStatementClient(
@@ -83,24 +108,10 @@ def build_customer_reader(options: AccountManagerOptions) -> AccountCustomerRead
         statement_timeout_seconds=options.statement_timeout_seconds,
     )
     if options.data_access_mode == "service":
-        identity = options.service_identity
-        tokens = (
-            MsalServiceTokenSource.client_credentials(
-                resource=identity.resource,
-                client_id=identity.client_id,
-                client_secret=identity.client_secret.get_secret_value(),
-                authority=options.authority,
-                timeout_seconds=options.token_timeout_seconds,
-            )
-            if identity.client_id and identity.client_secret
-            else MsalServiceTokenSource.managed_identity(
-                resource=identity.resource,
-                client_id=identity.client_id,
-                timeout_seconds=options.token_timeout_seconds,
-            )
-        )
         return ServicePrincipalDatabricksCustomerReader(
-            tokens=tokens, client=client, relation=options.service_relation
+            tokens=build_service_token_source(options),
+            client=client,
+            relation=options.service_relation,
         )
 
     if options.client_secret is None:  # guaranteed by the settings validation

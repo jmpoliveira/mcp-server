@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["local", "development", "production"]
@@ -32,13 +32,18 @@ _DELEGATED_REQUIRED = {"entra_client_secret": "ENTRA_CLIENT_SECRET"}
 class ServiceIdentityOptions:
     """This server's own identity for Databricks in DATA_ACCESS_MODE=service (ADR 0003).
 
-    ``client_secret`` set: client credentials of the app ``client_id`` (local development).
-    Otherwise a managed identity: user-assigned when ``client_id`` is set, else system-assigned.
+    Exactly one flow, in this order:
+    - ``client_secret`` set: client credentials of the app ``client_id`` (local development);
+    - ``federated_token_file`` set: workload identity (AKS), the Kubernetes token in that file is
+      exchanged for an Entra token of ``client_id`` (azure-infra ADR 0005);
+    - otherwise a managed identity: user-assigned when ``client_id`` is set, else system-assigned
+      (Azure Container Apps, azure-infra ADR 0004).
     """
 
     client_id: str | None
     client_secret: SecretStr | None
     resource: str
+    federated_token_file: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,7 +116,9 @@ class Settings(BaseSettings):
     """
 
     # env_ignore_empty: "LOG_LEVEL=" in a .env file means "not set", not an empty string.
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
+    model_config = SettingsConfigDict(
+        env_file=".env", extra="ignore", env_ignore_empty=True, populate_by_name=True
+    )
 
     mcp_server_name: str = "mcp-server"
     mcp_host: str
@@ -178,6 +185,14 @@ class Settings(BaseSettings):
     # Client id alone: a user-assigned managed identity. Neither: system-assigned managed identity.
     databricks_service_client_id: str | None = None
     databricks_service_client_secret: SecretStr | None = None
+    # Workload identity (AKS): the projected Kubernetes token. The AKS webhook sets
+    # AZURE_FEDERATED_TOKEN_FILE in the pod, so that name is accepted too.
+    databricks_service_federated_token_file: Path | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "DATABRICKS_SERVICE_FEDERATED_TOKEN_FILE", "AZURE_FEDERATED_TOKEN_FILE"
+        ),
+    )
     # Azure Databricks first-party application (resource of the service token).
     databricks_resource: str = "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"
 
@@ -219,6 +234,17 @@ class Settings(BaseSettings):
             raise ValueError(
                 "DATABRICKS_SERVICE_CLIENT_SECRET requires DATABRICKS_SERVICE_CLIENT_ID"
             )
+        if self.data_access_mode == "service" and self.databricks_service_federated_token_file:
+            if not self.databricks_service_client_id:
+                raise ValueError(
+                    "Workload identity (a federated token file) requires "
+                    "DATABRICKS_SERVICE_CLIENT_ID"
+                )
+            if self.databricks_service_client_secret:
+                raise ValueError(
+                    "Set either DATABRICKS_SERVICE_CLIENT_SECRET or a federated token file, "
+                    "not both"
+                )
         return self
 
     @field_validator("log_level")
@@ -291,6 +317,7 @@ class Settings(BaseSettings):
                 client_id=self.databricks_service_client_id,
                 client_secret=self.databricks_service_client_secret,
                 resource=self.databricks_resource,
+                federated_token_file=self.databricks_service_federated_token_file,
             ),
             token_timeout_seconds=self.entra_token_timeout_seconds,
             tool_timeout_seconds=self.mcp_tool_timeout_seconds,

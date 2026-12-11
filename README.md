@@ -240,8 +240,10 @@ service: account managers are NOT Databricks users
 - **Service mode (ADR 0003):** the isolation moves into this server. Every statement of
   `ServicePrincipalDatabricksCustomerReader` filters by the caller's Entra object id, bound as a named
   parameter and taken only from the validated token. The service principal can read only the serving
-  view; account managers have no Databricks identity. The service identity is a managed identity in
-  Azure, or an app registration with a client secret for local development (never a person's account).
+  view; account managers have no Databricks identity. The service identity is a managed identity on
+  Azure Container Apps, the same identity through workload identity on AKS (the projected service
+  account token is the client assertion), or an app registration with a client secret for local
+  development (never a person's account).
 - **Prerequisites (delegated mode):** two Entra app registrations (this server: exposes `Customers.Read`, delegated
   `Azure Databricks/user_impersonation`, admin consent, a client secret; a client that requests
   `api://<server-app-id>/Customers.Read`), and a Databricks workspace where the users exist, with the

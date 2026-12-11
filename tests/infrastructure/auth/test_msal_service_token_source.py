@@ -166,3 +166,61 @@ async def test_an_unanswered_identity_endpoint_times_out_and_marks_the_span(span
     (span,) = span_exporter.get_finished_spans()
     assert span.status.status_code == StatusCode.ERROR
     assert span.attributes["error.type"] == "TimeoutError"
+
+
+def test_workload_identity_uses_the_projected_token_as_client_assertion(monkeypatch, tmp_path):
+    # Arrange
+    token_file = tmp_path / "azure-identity-token"
+    token_file.write_text("k8s-token-1\n", encoding="utf-8")
+    created = MagicMock()
+    monkeypatch.setattr(module.msal, "ConfidentialClientApplication", created)
+
+    # Act
+    MsalServiceTokenSource.workload_identity(
+        resource=RESOURCE,
+        client_id="mi-client",
+        token_file=token_file,
+        authority="https://a/t",
+        timeout_seconds=7,
+    )._acquire()
+
+    # Assert
+    assert created.call_args.args == ("mi-client",)
+    kwargs = created.call_args.kwargs
+    assert (kwargs["authority"], kwargs["timeout"]) == ("https://a/t", 7)
+    read_assertion = kwargs["client_credential"]["client_assertion"]
+    assert read_assertion() == "k8s-token-1"
+    # The kubelet rotates the file: MSAL must get the new token, not a copy taken at start-up.
+    token_file.write_text("k8s-token-2", encoding="utf-8")
+    assert read_assertion() == "k8s-token-2"
+    created.return_value.acquire_token_for_client.assert_called_once_with(
+        scopes=[f"{RESOURCE}/.default"]
+    )
+
+
+async def test_workload_identity_without_the_token_file_fails_clearly(
+    monkeypatch, tmp_path, span_exporter
+):
+    # Arrange: an MSAL app that, like the real one, reads the assertion to request a token
+    def fake_app(client_id, client_credential, **_):
+        app = MagicMock()
+        app.acquire_token_for_client.side_effect = lambda **_: client_credential[
+            "client_assertion"
+        ]()
+        return app
+
+    monkeypatch.setattr(module.msal, "ConfidentialClientApplication", fake_app)
+    source = MsalServiceTokenSource.workload_identity(
+        resource=RESOURCE,
+        client_id="mi-client",
+        token_file=tmp_path / "missing-token",
+        authority="https://a/t",
+        timeout_seconds=5,
+    )
+
+    # Act / Assert: FileNotFoundError (an OSError) becomes UpstreamError, never a hang
+    with pytest.raises(UpstreamError):
+        await source.token()
+    (span,) = span_exporter.get_finished_spans()
+    assert span.attributes["entra.credential.kind"] == "workload identity"
+    assert span.attributes["error.type"] == "FileNotFoundError"
