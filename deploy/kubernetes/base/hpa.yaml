@@ -1,0 +1,22 @@
+# Scales on average CPU as a percentage of the request (70% of 100m = 70m per pod). The server is
+# stateless (stateless_http), so any replica can answer any request. Reads metrics-server.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: mcp-server
+  labels:
+    app.kubernetes.io/name: mcp-server
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: mcp-server
+  minReplicas: 1
+  maxReplicas: 3
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

@@ -1,0 +1,16 @@
+# Stable in-cluster address (mcp-server.mcp-server.svc.cluster.local:3000) in front of the ready
+# pods. ClusterIP only: reach it with kubectl port-forward until public ingress is added.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-server
+  labels:
+    app.kubernetes.io/name: mcp-server
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: mcp-server
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

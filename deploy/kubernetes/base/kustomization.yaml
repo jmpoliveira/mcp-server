@@ -1,0 +1,28 @@
+# How mcp-server runs on Kubernetes, independent of any tenant. Apply an overlay, not this base:
+# the overlay sets the image, the tenant settings and the workload identity client id.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: mcp-server
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+  - hpa.yaml
+
+# Settings that are the same in every environment. The generated ConfigMap name gets a hash of
+# its content, so changing a value here rolls the pods out again.
+configMapGenerator:
+  - name: mcp-server-settings
+    literals:
+      - MCP_HOST=0.0.0.0
+      # Must match containerPort in deployment.yaml.
+      - MCP_PORT=3000
+      - APP_ENV=production
+      - AUTH_MODE=entra
+      - DATA_ACCESS_MODE=service
+      # Traces stay off until the OpenTelemetry Collector runs in the cluster.
+      - OTEL_ENABLED=false
+      - OTEL_SERVICE_NAME=mcp-server

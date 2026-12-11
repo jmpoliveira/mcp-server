@@ -25,3 +25,6 @@ logs/
 .vscode/
 .DS_Store
 .obsidian/
+
+# Kubernetes overlay with real tenant values
+deploy/kubernetes/overlays/local/
