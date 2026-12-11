@@ -4,7 +4,9 @@ Implements ``ServiceTokenSource``. Two flows, both for a non-human identity:
 
 - **managed identity** (in Azure): system-assigned, or user-assigned with its client id;
   no secret exists anywhere;
-- **client credentials** (local development): an app registration with a client secret.
+- **client credentials** (local development): an app registration with a client secret;
+- **workload identity** (AKS): the Kubernetes service account token projected into the pod is
+  the client assertion of a federated identity; no secret exists anywhere.
 
 There is deliberately no Azure CLI fallback: a developer's own account must never become the
 identity that reads every portfolio. MSAL keeps the token in its in-memory cache and renews it
@@ -22,6 +24,7 @@ import asyncio
 import logging
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Protocol
 
 import msal
@@ -77,6 +80,34 @@ class _ClientCredentials:
         return self._app.acquire_token_for_client(scopes=self._scopes) or {}
 
 
+class _WorkloadIdentity:
+    def __init__(
+        self,
+        resource: str,
+        client_id: str,
+        token_file: Path,
+        authority: str,
+        timeout_seconds: float,
+    ) -> None:
+        # A callable, not the token: MSAL reads the file again whenever it needs a new Entra
+        # token, so the Kubernetes token (rotated by the kubelet) is never stale.
+        self._app = msal.ConfidentialClientApplication(
+            client_id,
+            client_credential={"client_assertion": lambda: _read_assertion(token_file)},
+            authority=authority,
+            timeout=timeout_seconds,
+        )
+        self._scopes = [f"{resource}/.default"]
+
+    def acquire(self) -> dict[str, Any]:
+        return self._app.acquire_token_for_client(scopes=self._scopes) or {}
+
+
+def _read_assertion(token_file: Path) -> str:
+    """The projected service account token. OSError (missing file) becomes UpstreamError."""
+    return token_file.read_text(encoding="utf-8").strip()
+
+
 class MsalServiceTokenSource:
     def __init__(
         self, *, kind: str, client_factory: Callable[[], _TokenClient], timeout_seconds: float
@@ -112,6 +143,24 @@ class MsalServiceTokenSource:
             kind="client credentials",
             client_factory=lambda: _ClientCredentials(
                 resource, client_id, client_secret, authority, timeout_seconds
+            ),
+            timeout_seconds=timeout_seconds,
+        )
+
+    @classmethod
+    def workload_identity(
+        cls,
+        *,
+        resource: str,
+        client_id: str,
+        token_file: Path,
+        authority: str,
+        timeout_seconds: float,
+    ) -> "MsalServiceTokenSource":
+        return cls(
+            kind="workload identity",
+            client_factory=lambda: _WorkloadIdentity(
+                resource, client_id, token_file, authority, timeout_seconds
             ),
             timeout_seconds=timeout_seconds,
         )

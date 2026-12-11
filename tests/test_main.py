@@ -81,3 +81,40 @@ def test_service_mode_wires_the_service_principal_reader_without_network(monkeyp
     # Assert
     assert isinstance(reader, ServicePrincipalDatabricksCustomerReader)
     assert set(server._tool_manager._tools) == {"list_my_customers", "get_customer_details"}
+
+
+@pytest.mark.parametrize(
+    ("extra", "kind"),
+    [
+        (
+            {"databricks_service_client_id": "app", "databricks_service_client_secret": "x"},
+            "client credentials",
+        ),
+        (
+            {"databricks_service_client_id": "mi", "databricks_service_federated_token_file": "/t"},
+            "workload identity",
+        ),
+        ({"databricks_service_client_id": "mi"}, "managed identity"),
+        ({}, "managed identity"),
+    ],
+)
+def test_the_service_identity_flow_follows_the_configuration(extra, kind):
+    from config.settings import Settings
+
+    settings = Settings(
+        _env_file=None,
+        mcp_host="127.0.0.1",
+        mcp_port=8000,
+        auth_mode="entra",
+        data_access_mode="service",
+        entra_tenant_id="tenant",
+        entra_client_id="server-app",
+        mcp_public_url="http://localhost:8000/mcp",
+        databricks_host="adb-1.2.azuredatabricks.net",
+        databricks_warehouse_id="wh",
+        **extra,
+    )
+
+    source = main.build_service_token_source(settings.account_manager_options)
+
+    assert source._kind == kind
