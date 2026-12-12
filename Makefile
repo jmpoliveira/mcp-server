@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install run test lint format typecheck check docker-up docker-down clean
+.PHONY: help install run test lint format typecheck check docker-up docker-down k8s-release clean
 
 PYTHON ?= python
 
@@ -33,6 +33,9 @@ docker-up: ## Start the server and Jaeger
 
 docker-down: ## Stop and remove the containers
 	docker compose down
+
+k8s-release: ## Write the Kubernetes release overlay (REGISTRY=<name>.azurecr.io TAG=<short sha>)
+	bash deploy/kubernetes/write-release-overlay.sh "$(REGISTRY)" "$(TAG)" $(ENV)
 
 clean: ## Remove caches and build output
 	rm -rf build dist *.egg-info .pytest_cache .ruff_cache logs
