@@ -1,0 +1,25 @@
+# OpenTelemetry Collector in the agent + gateway pattern, in its own namespace:
+#   app pod --OTLP/HTTP--> otel-agent (DaemonSet, one per node, adds Kubernetes metadata)
+#           --OTLP/gRPC--> otel-gateway (Deployment, batches, holds the only credential)
+#           --> Application Insights
+# Apply it through an overlay: the gateway needs the "appinsights" Secret the overlay generates.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: observability
+
+resources:
+  - namespace.yaml
+  - agent-rbac.yaml
+  - agent-daemonset.yaml
+  - agent-service.yaml
+  - gateway-deployment.yaml
+  - gateway-service.yaml
+
+configMapGenerator:
+  - name: otel-agent-config
+    files:
+      - config.yaml=agent-config.yaml
+  - name: otel-gateway-config
+    files:
+      - config.yaml=gateway-config.yaml

@@ -3,24 +3,35 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-# Generators and resources declared in this overlay need the namespace too: the base sets it
-# only on what the base itself declares.
-namespace: mcp-server
-
+# No namespace here: the base (mcp-server) and otel-collector (observability) set their own, and
+# each generator below names its namespace.
 resources:
   - ../../base
+  - ../../otel-collector
 
-# The image built from main and pushed to the registry; the tag is the short commit SHA.
 images:
+  # The image built from main and pushed to the registry; the tag is the short commit SHA.
   - name: mcp-server
     newName: myregistry.azurecr.io/mcp-server
     newTag: "0000000"
+  # The collector, imported once into the registry (no Docker Hub pulls at runtime). Keeps the
+  # tag from otel-collector.
+  - name: otel/opentelemetry-collector-contrib
+    newName: myregistry.azurecr.io/otel/opentelemetry-collector-contrib
 
-# Tenant-specific settings (see tenant.env).
 configMapGenerator:
+  # Tenant-specific settings of mcp-server (see tenant.env).
   - name: mcp-server-tenant
+    namespace: mcp-server
     envs:
       - tenant.env
+
+secretGenerator:
+  # Application Insights connection string, read only by the gateway (see appinsights.env).
+  - name: appinsights
+    namespace: observability
+    envs:
+      - appinsights.env
 
 # Client id of the user-assigned managed identity that has the federated credential.
 # Keep it equal to DATABRICKS_SERVICE_CLIENT_ID in tenant.env.
@@ -28,6 +39,7 @@ patches:
   - target:
       kind: ServiceAccount
       name: mcp-server
+      namespace: mcp-server
     patch: |-
       - op: replace
         path: /metadata/annotations/azure.workload.identity~1client-id
