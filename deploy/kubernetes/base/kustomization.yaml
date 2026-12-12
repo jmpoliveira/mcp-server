@@ -23,6 +23,7 @@ configMapGenerator:
       - APP_ENV=production
       - AUTH_MODE=entra
       - DATA_ACCESS_MODE=service
-      # Traces stay off until the OpenTelemetry Collector runs in the cluster.
-      - OTEL_ENABLED=false
+      # Traces go to the OpenTelemetry Collector agent on the pod's own node (../otel-collector).
+      - OTEL_ENABLED=true
       - OTEL_SERVICE_NAME=mcp-server
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-agent.observability.svc.cluster.local:4318

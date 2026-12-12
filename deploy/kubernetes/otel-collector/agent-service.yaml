@@ -1,0 +1,17 @@
+# internalTrafficPolicy: Local sends each pod's spans to the agent on its own node, so the agent
+# sees the pod's IP (for k8s_attributes) and no hostPort is needed.
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-agent
+  labels:
+    app.kubernetes.io/name: otel-agent
+spec:
+  type: ClusterIP
+  internalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: otel-agent
+  ports:
+    - name: otlp-http
+      port: 4318
+      targetPort: otlp-http

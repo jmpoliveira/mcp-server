@@ -1,0 +1,54 @@
+# Agent: one per node. Receives OTLP/HTTP from the pods on its node, adds Kubernetes metadata
+# and forwards to the gateway. Component names follow collector-contrib 0.161+ (k8s_attributes,
+# otlp_grpc).
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Refuse data before the container runs out of memory, instead of being killed.
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 25
+  # Before batch: it finds the pod from the connection's source IP, which batching loses.
+  k8s_attributes:
+    auth_type: serviceAccount
+    filter:
+      node_from_env_var: KUBE_NODE_NAME
+    pod_association:
+      - sources:
+          - from: connection
+    extract:
+      metadata:
+        - k8s.namespace.name
+        - k8s.pod.name
+        - k8s.pod.uid
+        - k8s.deployment.name
+        - k8s.node.name
+  batch:
+    timeout: 5s
+
+exporters:
+  otlp_grpc:
+    endpoint: otel-gateway.observability.svc.cluster.local:4317
+    tls:
+      # Inside the cluster only; the gateway is not exposed outside it.
+      insecure: true
+
+service:
+  extensions: [health_check]
+  telemetry:
+    logs:
+      level: warn
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, k8s_attributes, batch]
+      exporters: [otlp_grpc]

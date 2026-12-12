@@ -55,7 +55,8 @@ spec:
             # target is a percentage of the CPU request.
             requests:
               cpu: 100m
-              memory: 192Mi
+              # Measured: about 2m CPU and 53Mi idle, 53Mi under load on /health.
+              memory: 128Mi
             limits:
               cpu: 500m
               memory: 512Mi
@@ -63,7 +64,8 @@ spec:
             httpGet:
               path: /health
               port: http
-            periodSeconds: 10
+            # A new pod is ready about 5 s after it starts instead of 10 s.
+            periodSeconds: 5
           livenessProbe:
             httpGet:
               path: /health
