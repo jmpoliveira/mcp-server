@@ -1,0 +1,32 @@
+# The dev AKS cluster (aks-ai-dev-swc). No ids here: tenant.env (git-ignored) holds them, written by
+# the delivery workflow from the GitHub environment "dev", or by hand for a local deploy
+# (copy tenant.env.example). The image comes from the release overlay on top of this one:
+#   make k8s-release REGISTRY=<registry>.azurecr.io TAG=<short sha>
+#   kubectl apply -k deploy/kubernetes/overlays/release
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: mcp-server
+
+resources:
+  - ../../base
+
+configMapGenerator:
+  # Tenant-specific settings of mcp-server (see tenant.env.example).
+  - name: mcp-server-tenant
+    envs:
+      - tenant.env
+
+# The workload identity client id of the service account is the Databricks service principal's
+# client id: copy it, so the two can never differ.
+replacements:
+  - source:
+      kind: ConfigMap
+      name: mcp-server-tenant
+      fieldPath: data.DATABRICKS_SERVICE_CLIENT_ID
+    targets:
+      - select:
+          kind: ServiceAccount
+          name: mcp-server
+        fieldPaths:
+          - metadata.annotations.[azure.workload.identity/client-id]

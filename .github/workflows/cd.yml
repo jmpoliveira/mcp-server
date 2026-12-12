@@ -1,0 +1,161 @@
+# Delivers main to the dev AKS cluster (ADR 0004; platform side: azure-infra ADR 0006).
+# checks -> publish (build and push the image, tag = short SHA) -> deploy (kubectl apply).
+# Azure access is keyless: jobs in the "dev" environment exchange GitHub's OIDC token for a token of
+# the pipeline's managed identity. The environment only allows main.
+name: CD
+
+on:
+  push:
+    branches: [main]
+  # After `az aks start`: deliver main again (the build is skipped when the tag exists).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One delivery at a time; a newer push waits instead of cancelling a rollout halfway.
+concurrency:
+  group: cd-dev
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: mcp-server
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: checks
+    runs-on: ubuntu-24.04
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Tag from the commit on main
+        id: tag
+        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Azure login (OIDC, no secret)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push, unless the tag already exists
+        env:
+          ACR_NAME: ${{ vars.ACR_NAME }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image="${ACR_NAME}.azurecr.io/${IMAGE_NAME}:${TAG}"
+          az acr login --name "$ACR_NAME"
+          # Tags are never overwritten: a re-run or a manual delivery reuses the image.
+          if docker manifest inspect "$image" > /dev/null 2>&1; then
+            echo "::notice::${image} already exists; build skipped"
+          else
+            docker build \
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+              -t "$image" .
+            docker push "$image"
+          fi
+          echo "Image: \`${image}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-24.04
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      CLUSTER: ${{ vars.AKS_CLUSTER_NAME }}
+      NAMESPACE: mcp-server
+      ACR_NAME: ${{ vars.ACR_NAME }}
+      TAG: ${{ needs.publish.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Azure login (OIDC, no secret)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # The cluster is usually stopped to save cost. Then the image is already in the registry and the
+      # rollout waits for a manual run after `az aks start`; main stays green.
+      - name: Check the cluster is running
+        id: power
+        run: |
+          set -euo pipefail
+          state="$(az aks show -g "$RESOURCE_GROUP" -n "$CLUSTER" --query powerState.code -o tsv)"
+          echo "state=${state}" >> "$GITHUB_OUTPUT"
+          if [[ "$state" != "Running" ]]; then
+            echo "::warning::Cluster ${CLUSTER} is ${state}: rollout skipped. Start it and run CD manually."
+            echo "Cluster \`${CLUSTER}\` is **${state}**: image \`${TAG}\` pushed, rollout skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Install kubectl and kubelogin
+        if: steps.power.outputs.state == 'Running'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          az aks install-cli --install-location "$HOME/.local/bin/kubectl" \
+            --kubelogin-install-location "$HOME/.local/bin/kubelogin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # Namespace-scoped credentials: the identity can list credentials of this managed namespace
+      # only; kubelogin then signs Kubernetes calls with the az CLI token (Entra ID, Azure RBAC).
+      - name: Get namespace credentials
+        if: steps.power.outputs.state == 'Running'
+        run: |
+          set -euo pipefail
+          kubeconfig="${RUNNER_TEMP}/kubeconfig"
+          az aks namespace get-credentials -g "$RESOURCE_GROUP" --cluster-name "$CLUSTER" \
+            -n "$NAMESPACE" --file "$kubeconfig"
+          KUBECONFIG="$kubeconfig" kubelogin convert-kubeconfig -l azurecli
+          echo "KUBECONFIG=${kubeconfig}" >> "$GITHUB_ENV"
+
+      - name: Write the tenant settings and the release overlay
+        if: steps.power.outputs.state == 'Running'
+        env:
+          ENTRA_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ENTRA_CLIENT_ID: ${{ secrets.ENTRA_CLIENT_ID }}
+          MCP_PUBLIC_URL: ${{ vars.MCP_PUBLIC_URL }}
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
+          DATABRICKS_SERVICE_CLIENT_ID: ${{ secrets.DATABRICKS_SERVICE_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          tenant_env=deploy/kubernetes/overlays/aks-dev/tenant.env
+          for name in ENTRA_TENANT_ID ENTRA_CLIENT_ID MCP_PUBLIC_URL DATABRICKS_HOST \
+                      DATABRICKS_WAREHOUSE_ID DATABRICKS_SERVICE_CLIENT_ID; do
+            value="${!name}"
+            if [[ -z "$value" ]]; then
+              echo "::error::${name} is empty in the dev environment"
+              exit 1
+            fi
+            printf '%s=%s\n' "$name" "$value"
+          done > "$tenant_env"
+          make k8s-release REGISTRY="${ACR_NAME}.azurecr.io" TAG="$TAG"
+
+      - name: Apply and wait for the rollout
+        if: steps.power.outputs.state == 'Running'
+        run: |
+          set -euo pipefail
+          kubectl apply -k deploy/kubernetes/overlays/release
+          if ! kubectl -n "$NAMESPACE" rollout status deployment/mcp-server --timeout=180s; then
+            kubectl -n "$NAMESPACE" get pods -o wide
+            kubectl -n "$NAMESPACE" get events --sort-by=.lastTimestamp | tail -n 20
+            exit 1
+          fi
+          echo "Rolled out \`mcp-server:${TAG}\` to \`${CLUSTER}/${NAMESPACE}\`." >> "$GITHUB_STEP_SUMMARY"

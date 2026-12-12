@@ -26,5 +26,6 @@ logs/
 .DS_Store
 .obsidian/
 
-# Kubernetes overlay with real tenant values
-deploy/kubernetes/overlays/local/
+# Kubernetes: real tenant values and the generated release overlay
+deploy/kubernetes/overlays/*/tenant.env
+deploy/kubernetes/overlays/release/

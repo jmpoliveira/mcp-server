@@ -7,38 +7,33 @@ the user-assigned managed identity, through a federated credential for
 kubelet come from the `azure-infra` repository (ADR 0005, runbook `docs/runbooks/aks-cluster.md`).
 
 ```
-base/                 how the server runs (any tenant): namespace, service account, deployment,
-                      service, HPA, common settings
-otel-collector/       OpenTelemetry Collector, agent (DaemonSet) + gateway (Deployment), in the
-                      observability namespace
-overlays/example/     placeholders: images, tenant settings, managed identity client id,
-                      Application Insights connection string
-overlays/local/       your copy with real values (git-ignored)
+base/                   how the server runs (any tenant): service account, deployment, service, HPA,
+                        common settings. No Namespace object: the namespace is an AKS managed
+                        namespace owned by azure-infra (ADR 0006)
+overlays/aks-dev/       the dev cluster: tenant settings from tenant.env (git-ignored; see
+                        tenant.env.example); the service account's client id is copied from
+                        DATABRICKS_SERVICE_CLIENT_ID
+overlays/release/       generated (git-ignored): aks-dev plus the image to run
+write-release-overlay.sh  writes overlays/release (make k8s-release)
 ```
 
-Traces: the pod sends OTLP/HTTP to `otel-agent.observability` (`internalTrafficPolicy: Local`, so
-the agent on its own node), the agent adds `k8s.*` attributes from the pod's IP and forwards
-OTLP/gRPC to `otel-gateway`, the only component that holds the Application Insights connection
-string, which exports with `azuremonitor`. The collector image is imported into the registry once
-(`az acr import ... otel/opentelemetry-collector-contrib:<tag>`).
+Traces: the pod sends OTLP/HTTP to `otel-agent.observability`, the platform's OpenTelemetry
+Collector (azure-infra, `kubernetes/otel-collector`), which adds `k8s.*` attributes and forwards to
+the gateway and Application Insights.
 
 ## Deploy
 
-```bash
-cp -r deploy/kubernetes/overlays/example deploy/kubernetes/overlays/local
-# edit overlays/local/kustomization.yaml (registry, tag, client id) and overlays/local/tenant.env
-# write the connection string without printing it:
-printf 'APPLICATIONINSIGHTS_CONNECTION_STRING=%s\n' "$(az resource show -g <rg> -n <app insights> \
-  --resource-type Microsoft.Insights/components --query properties.ConnectionString -o tsv)" \
-  > deploy/kubernetes/overlays/local/appinsights.env
+Normally the `CD` workflow does this after every merge to `main` (docs/adr/0004). By hand, with
+Azure RBAC on the namespace:
 
-kubectl kustomize deploy/kubernetes/overlays/local            # review the rendered manifests
-# a server-side dry run does not keep namespaces, so create them first
-kubectl apply -f deploy/kubernetes/base/namespace.yaml -f deploy/kubernetes/otel-collector/namespace.yaml
-kubectl apply -k deploy/kubernetes/overlays/local --dry-run=server
-kubectl apply -k deploy/kubernetes/overlays/local
-kubectl -n observability rollout status daemonset/otel-agent
-kubectl -n observability rollout status deployment/otel-gateway
+```bash
+cp deploy/kubernetes/overlays/aks-dev/tenant.env.example deploy/kubernetes/overlays/aks-dev/tenant.env
+# edit tenant.env with the real values
+make k8s-release REGISTRY=<registry>.azurecr.io TAG=<short sha of a commit on main>
+
+kubectl kustomize deploy/kubernetes/overlays/release      # review the rendered manifests
+kubectl diff -k deploy/kubernetes/overlays/release
+kubectl apply -k deploy/kubernetes/overlays/release
 kubectl -n mcp-server rollout status deployment/mcp-server
 ```
 
@@ -66,9 +61,8 @@ The Databricks query history shows the managed identity as the user.
 
 - No `replicas` in the Deployment: the HorizontalPodAutoscaler (1 to 3, 70% of the CPU request)
   owns the count.
-- The namespace enforces the Pod Security `restricted` profile; the pod runs as uid 1000 with a
+- The namespace (labels set by azure-infra) enforces the Pod Security `restricted` profile and a
+  resource quota sized for the HPA maximum plus one surge pod; the pod runs as uid 1000 with a
   read-only root filesystem and a writable `/tmp`.
-- The Application Insights connection string is a Kubernetes Secret (base64, not encrypted by
-  Kustomize). Moving it to Key Vault with the Secrets Store CSI driver is a later hardening step.
 - In Application Insights, spans from AKS carry `k8s.pod.name`, `k8s.node.name` and
   `k8s.deployment.name`; spans from Container Apps do not.
