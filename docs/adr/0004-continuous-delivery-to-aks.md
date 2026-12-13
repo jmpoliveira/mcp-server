@@ -1,8 +1,13 @@
 # ADR 0004: Continuous delivery to AKS with GitHub Actions
 
-Status: proposed (2026-12-12). The platform side (pipeline identity, federated credential, least-privilege
-roles, managed namespace, push versus GitOps) is azure-infra ADR 0006:
-https://github.com/jmpoliveira/azure-infra/blob/main/docs/adr/0006-mcp-server-delivery-to-aks.md
+Status: accepted (2026-12-13), validated end to end (see Validation). The platform side (pipeline
+identity, federated credential, least-privilege roles, managed namespace, push versus GitOps) is azure-infra
+ADR 0006: https://github.com/jmpoliveira/azure-infra/blob/main/docs/adr/0006-mcp-server-delivery-to-aks.md
+
+**Delivery paused (2026-12-13):** the `CD` workflow is disabled in the repository settings because the Azure
+subscription that hosted the cluster is ending. `cd.yml` stays as the reference implementation; with a
+subscription, the platform side and the `dev` environment in place again, re-enable it with
+`gh workflow enable cd.yml`.
 
 ## Context
 
@@ -78,6 +83,28 @@ a new tag; `kubectl rollout undo` stays an emergency tool because the next deliv
   complexity yet.
 - A production environment means a second GitHub environment with its own identity, a required reviewer, and
   promotion of the image already tested in `dev` (by digest), not a new build.
+- Only AKS is delivered. The Container Apps endpoint that the Microsoft Foundry agent calls (azure-infra ADR
+  0004) keeps the image it was deployed with until someone runs the azure-infra deployment; from the next
+  change to server code the two hosts drift apart. Extending delivery to Container Apps, or keeping a single
+  host for the agent, is a separate decision.
+
+## Validation
+
+- 2026-12-12, first run of `cd.yml` (push of the merge to `main`): green in 1 min 51 s. `check (3.12)`,
+  `check (3.13)` and `docker` 20 to 27 s in parallel, `publish` 40 s, `deploy` 35 s. The Deployment runs
+  `<registry>/mcp-server:2f4bf0d`, the short SHA of the commit on `main`.
+- The run also proved what could not be checked before it: `az acr login` works with AcrPush alone (no
+  read on the registry resource), `az aks namespace get-credentials --file` with kubelogin works for a
+  managed identity, RBAC Writer on the namespace covers every object in the overlay (HorizontalPodAutoscaler
+  included), and `az aks install-cli` works on the hosted runner.
+- Before merging: `kubectl diff -k` of the release overlay with the running tag showed no difference, so
+  moving the namespace and the collectors out and replacing the overlays changed the repository, not the
+  cluster.
+- 2026-12-13, after `az aks stop` and `az aks start`: the objects applied by the pipeline came back as they
+  were; an account manager called the server through `kubectl port-forward` with
+  `scripts/call_as_account_manager.py` and got exactly their customers (workload identity to Databricks,
+  service data access mode). Successful spans carry `otel.status_code = UNSET`, the OpenTelemetry default
+  for success.
 
 ## Alternatives considered
 
