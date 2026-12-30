@@ -16,6 +16,8 @@ FORBIDDEN = {
         "mcp",
         "pydantic",
         "starlette",
+        "chromadb",
+        "ollama",
     ),
     "application": (
         "src.infrastructure",
@@ -23,6 +25,8 @@ FORBIDDEN = {
         "mcp",
         "pydantic",
         "starlette",
+        "chromadb",
+        "ollama",
     ),
     "infrastructure": ("src.interface",),
     "interface": ("src.infrastructure",),

@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from src.domain.errors import UpstreamError
-from src.interface.mcp.tools.account_manager_tools import time_limit
+from src.interface.mcp.tools.time_limit import time_limit
 
 
 async def test_a_call_within_the_limit_is_untouched():

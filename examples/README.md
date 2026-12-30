@@ -5,6 +5,7 @@ JSON-RPC requests for the MCP server and the responses it returns.
 ```
 requests/     bodies to send to POST /mcp
 responses/    what the server answers (same file names)
+knowledge_base/  the same two folders, for a server with KNOWLEDGE_BASE_COLLECTION set
 requests.http same requests for the VS Code "REST Client" extension
 ```
 
@@ -33,6 +34,8 @@ from a file, so the command works the same in bash, cmd and PowerShell
   that `trace_id`.
 - **Mock data:** `create_ticket` returns `T-1004` on a freshly started server,
   because tickets live in memory and `T-1001` to `T-1003` are seeded.
+- **Knowledge base:** the responses in `knowledge_base/` come from a fake index with two
+  passages, so a real one answers with other text.
 - Responses were captured from a running server. `tests/test_examples.py` replays
   every request and fails if a response drifts, ignoring timestamps and the
   pydantic version in error URLs.

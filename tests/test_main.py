@@ -118,3 +118,45 @@ def test_the_service_identity_flow_follows_the_configuration(extra, kind):
     source = main.build_service_token_source(settings.account_manager_options)
 
     assert source._kind == kind
+
+
+KNOWLEDGE_BASE = {
+    "knowledge_base_collection": "test-kb",
+    "chroma_host": "chroma.test",
+    "chroma_port": 8000,
+    "ollama_base_url": "http://ollama.test:11434",
+}
+
+
+@pytest.mark.parametrize(("extra", "expected"), [(KNOWLEDGE_BASE, True), ({}, False)])
+def test_the_knowledge_base_tool_needs_configuration_and_no_network(extra, expected):
+    from config.settings import Settings
+
+    settings = Settings(_env_file=None, mcp_host="127.0.0.1", mcp_port=8000, **extra)
+
+    server = main.build_application(settings)
+
+    assert ("search_knowledge_base" in server._tool_manager._tools) is expected
+
+
+def test_entra_mode_ignores_the_knowledge_base_and_says_so(caplog):
+    from config.settings import Settings
+
+    settings = Settings(
+        _env_file=None,
+        mcp_host="127.0.0.1",
+        mcp_port=8000,
+        auth_mode="entra",
+        entra_tenant_id="tenant",
+        entra_client_id="server-app",
+        entra_client_secret="secret",
+        mcp_public_url="http://localhost:8000/mcp",
+        databricks_host="adb-1.2.azuredatabricks.net",
+        databricks_warehouse_id="wh",
+        **KNOWLEDGE_BASE,
+    )
+
+    server = main.build_application(settings)
+
+    assert set(server._tool_manager._tools) == {"list_my_customers", "get_customer_details"}
+    assert "KNOWLEDGE_BASE_COLLECTION is ignored" in caplog.text

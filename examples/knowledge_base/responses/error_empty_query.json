@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Error executing tool search_knowledge_base: query must not be empty"
+      }
+    ],
+    "isError": true
+  }
+}

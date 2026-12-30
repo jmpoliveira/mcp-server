@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["local", "development", "production"]
@@ -26,6 +26,12 @@ _ENTRA_REQUIRED = {
 }
 # Extra settings per data access mode (ADR 0003).
 _DELEGATED_REQUIRED = {"entra_client_secret": "ENTRA_CLIENT_SECRET"}
+# What KNOWLEDGE_BASE_COLLECTION needs with AUTH_MODE=none (ADR 0005).
+_KNOWLEDGE_BASE_REQUIRED = {
+    "chroma_host": "CHROMA_HOST",
+    "chroma_port": "CHROMA_PORT",
+    "ollama_base_url": "OLLAMA_BASE_URL",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +75,21 @@ class AccountManagerOptions:
     service_identity: ServiceIdentityOptions
     token_timeout_seconds: int
     tool_timeout_seconds: int
+
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeBaseOptions:
+    """Where the index of rag-ingestion-service is (ADR 0005).
+
+    The embedding model is not here on purpose: it comes from the collection.
+    """
+
+    collection: str
+    chroma_host: str
+    chroma_port: int
+    chroma_ssl: bool
+    ollama_base_url: str
+    timeout_seconds: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +165,22 @@ class Settings(BaseSettings):
     otel_enabled: bool = False
     otel_service_name: str = "mcp-server"
     otel_exporter_otlp_endpoint: str | None = None
+
+    # Knowledge base (ADR 0005, AUTH_MODE=none only). The collection is the switch: unset means
+    # no search_knowledge_base tool, whatever the other values are.
+    knowledge_base_collection: str | None = Field(
+        default=None,
+        min_length=3,
+        max_length=512,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9]$",
+    )
+    chroma_host: str | None = None
+    chroma_port: int | None = Field(default=None, ge=1, le=65535)
+    chroma_ssl: bool = False
+    ollama_base_url: AnyHttpUrl | None = None
+    # Whole tool call: connection, embedding (a cold model has to load) and search. Keep it
+    # under the tool timeout of the clients, or they give up before this server answers.
+    knowledge_base_timeout_seconds: float = Field(default=20, ge=1, le=300)
 
     # Authentication (ADR 0001). "none": the mock support tools, no token (demo, agent evals).
     # "entra": Microsoft Entra ID bearer tokens and the account-manager tools over Databricks.
@@ -247,6 +284,18 @@ class Settings(BaseSettings):
                 )
         return self
 
+    @model_validator(mode="after")
+    def _require_knowledge_base_settings(self) -> "Settings":
+        # With AUTH_MODE=entra the tool is not registered, so nothing is required.
+        if self.knowledge_base_collection is None or self.auth_mode != "none":
+            return self
+        missing = [
+            env for field, env in _KNOWLEDGE_BASE_REQUIRED.items() if getattr(self, field) is None
+        ]
+        if missing:
+            raise ValueError(f"KNOWLEDGE_BASE_COLLECTION requires {', '.join(missing)}")
+        return self
+
     @field_validator("log_level")
     @classmethod
     def _validate_log_level(cls, value: str | None) -> str | None:
@@ -282,6 +331,25 @@ class Settings(BaseSettings):
             service=self.otel_service_name,
             environment=self.app_env,
             version=self.service_version,
+        )
+
+    @property
+    def knowledge_base_options(self) -> KnowledgeBaseOptions | None:
+        """Resolved knowledge-base options, or None when it is not (fully) configured."""
+        if (
+            self.knowledge_base_collection is None
+            or self.chroma_host is None
+            or self.chroma_port is None
+            or self.ollama_base_url is None
+        ):
+            return None
+        return KnowledgeBaseOptions(
+            collection=self.knowledge_base_collection,
+            chroma_host=self.chroma_host,
+            chroma_port=self.chroma_port,
+            chroma_ssl=self.chroma_ssl,
+            ollama_base_url=str(self.ollama_base_url),
+            timeout_seconds=self.knowledge_base_timeout_seconds,
         )
 
     @property

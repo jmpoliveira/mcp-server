@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Generic MCP server over streamable HTTP (Python, official `mcp` SDK, FastMCP) with four mock
-tools. Built with Clean Architecture, OpenTelemetry tracing and structured logging.
+tools and an optional knowledge-base search (docs/adr/0005). Built with Clean Architecture, OpenTelemetry tracing and structured logging.
 This file is self-contained: it holds both the general standards and the project specifics.
 
 ## Commands
@@ -39,8 +39,8 @@ config/settings.py      pydantic-settings; config/logging.json is the logging te
 src/domain/             entities, value objects, errors (no framework or outer-layer imports)
 src/application/        ports (protocols), DTOs, use cases
 src/infrastructure/     in-memory repositories + mock data, Entra auth (verifier, OBO, service
-                        token), Databricks readers (delegated, service principal), logging,
-                        telemetry
+                        token), Databricks readers (delegated, service principal), knowledge base
+                        (Chroma + Ollama), logging, telemetry
 src/interface/mcp/      FastMCP server, tools, tracing, runner
 ```
 
@@ -88,6 +88,13 @@ src/interface/mcp/      FastMCP server, tools, tracing, runner
   argument that names a user or owner (identity comes only from the validated token).
 - Before making a repository public, check files and git history for secrets, personal data
   and machine-specific paths.
+
+## Knowledge base (docs/adr/0005)
+- `search_knowledge_base` exists only with `KNOWLEDGE_BASE_COLLECTION` set and `AUTH_MODE=none`.
+- The embedding model and query prefix come from the collection's contract, never from settings.
+- Every query must carry the `status = current` and `access = public` filter, inside the search.
+- Never log or trace the question or the passages: only ids, counts and distances.
+- After changing the adapter or its clients, run `scripts/check_retrieval_parity.py`.
 
 ## Logging
 - Standard `logging` with `logger = logging.getLogger(__name__)`; no `print` in application code.

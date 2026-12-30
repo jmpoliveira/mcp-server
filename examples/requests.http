@@ -57,6 +57,13 @@ Accept: application/json, text/event-stream
 
 < ./requests/get_ticket_info_with_traceparent.json
 
+### Search the knowledge base (needs KNOWLEDGE_BASE_COLLECTION)
+POST {{baseUrl}}/mcp
+Content-Type: application/json
+Accept: application/json, text/event-stream
+
+< ./knowledge_base/requests/search_knowledge_base.json
+
 ### Error: ticket not found
 POST {{baseUrl}}/mcp
 Content-Type: application/json

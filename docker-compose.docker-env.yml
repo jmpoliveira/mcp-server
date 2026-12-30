@@ -20,6 +20,10 @@ services:
       OTEL_ENABLED: "true"
       OTEL_SERVICE_NAME: mcp-server
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      # Used only when .env sets KNOWLEDGE_BASE_COLLECTION (ADR 0005).
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: "8000"
+      OLLAMA_BASE_URL: http://ollama:11434
     ports:
       - "3000:3000"
     networks:

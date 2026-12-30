@@ -25,6 +25,9 @@ dependencies = [
     "httpx>=0.28,<1",
     # MSAL's HTTP client, passed explicitly to its managed identity client (ADR 0003)
     "requests>=2.32,<3",
+    # Knowledge base (ADR 0005). The HTTP client only; same major as the Chroma server.
+    "chromadb-client>=1.5,<2",
+    "ollama>=0.6,<1",
 ]
 
 [project.optional-dependencies]
