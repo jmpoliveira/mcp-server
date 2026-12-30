@@ -4,10 +4,7 @@ No tool takes a user, owner or account-manager argument: the identity comes only
 bearer token the SDK middleware already validated (ADR 0001).
 """
 
-import asyncio
 import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Annotated, Any
 
@@ -18,10 +15,11 @@ from pydantic import Field
 
 from src.application.use_cases.get_my_customer import GetMyCustomer
 from src.application.use_cases.list_my_customers import ListMyCustomers
-from src.domain.errors import AccessDeniedError, UpstreamError
+from src.domain.errors import AccessDeniedError
 from src.domain.value_objects.account_manager_id import AccountManagerId
 from src.domain.value_objects.caller import Caller
 from src.domain.value_objects.delegated_token import DelegatedToken
+from src.interface.mcp.tools.time_limit import time_limit
 from src.interface.mcp.tracing import server_span
 
 logger = logging.getLogger(__name__)
@@ -43,21 +41,6 @@ def current_caller() -> Caller:
         account_manager_id=AccountManagerId.parse(access.subject),
         token=DelegatedToken(access.token),
     )
-
-
-@asynccontextmanager
-async def time_limit(tool_name: str, seconds: float) -> AsyncIterator[None]:
-    """Bound a whole tool call: the client gets an error instead of waiting forever.
-
-    Cancellation stops the pending awaits (HTTP calls, token waits); each step also has its
-    own, shorter timeout, so this is the last line of defence.
-    """
-    try:
-        async with asyncio.timeout(seconds):
-            yield
-    except TimeoutError as err:
-        logger.error("Tool %s did not finish within %s s", tool_name, seconds)
-        raise UpstreamError("the request timed out, please try again") from err
 
 
 def register_account_manager_tools(

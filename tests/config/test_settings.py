@@ -40,6 +40,12 @@ _ENV_VARS = (
     "MCP_TOOL_TIMEOUT_SECONDS",
     "DATABRICKS_SERVICE_FEDERATED_TOKEN_FILE",
     "AZURE_FEDERATED_TOKEN_FILE",
+    "KNOWLEDGE_BASE_COLLECTION",
+    "KNOWLEDGE_BASE_TIMEOUT_SECONDS",
+    "CHROMA_HOST",
+    "CHROMA_PORT",
+    "CHROMA_SSL",
+    "OLLAMA_BASE_URL",
 )
 
 
@@ -341,3 +347,48 @@ def test_databricks_host_has_no_scheme_or_path(host):
 def test_statement_timeout_stays_in_the_api_range(seconds):
     with pytest.raises(ValidationError):
         _settings(databricks_statement_timeout_seconds=seconds)
+
+
+# ---------------------------------------------------------------- knowledge base (ADR 0005)
+KNOWLEDGE_BASE = {
+    "knowledge_base_collection": "test-kb",
+    "chroma_host": "chroma.test",
+    "chroma_port": 8000,
+    "ollama_base_url": "http://ollama.test:11434",
+}
+
+
+def test_knowledge_base_is_off_by_default():
+    assert make().knowledge_base_options is None
+
+
+def test_the_collection_is_the_switch():
+    # docker-compose.docker-env.yml always sets the hosts: they must not enable the tool.
+    values = {k: v for k, v in KNOWLEDGE_BASE.items() if k != "knowledge_base_collection"}
+
+    assert make(**values).knowledge_base_options is None
+
+
+def test_knowledge_base_options_are_resolved():
+    options = make(**KNOWLEDGE_BASE).knowledge_base_options
+
+    assert (options.collection, options.chroma_host, options.chroma_port) == (
+        "test-kb",
+        "chroma.test",
+        8000,
+    )
+    assert options.ollama_base_url.startswith("http://ollama.test:11434")
+    assert options.chroma_ssl is False
+
+
+@pytest.mark.parametrize("missing", ["chroma_host", "chroma_port", "ollama_base_url"])
+def test_a_collection_without_its_services_is_refused(missing):
+    values = {k: v for k, v in KNOWLEDGE_BASE.items() if k != missing}
+
+    with pytest.raises(ValidationError, match=missing.upper()):
+        make(**values)
+
+
+def test_an_invalid_collection_name_is_refused():
+    with pytest.raises(ValidationError):
+        make(**{**KNOWLEDGE_BASE, "knowledge_base_collection": "../other"})

@@ -6,13 +6,14 @@ from types import FrameType
 
 from mcp.server.fastmcp import FastMCP
 
-from config.settings import AccountManagerOptions, Settings, get_settings
+from config.settings import AccountManagerOptions, KnowledgeBaseOptions, Settings, get_settings
 from src.application.ports.account_customer_reader import AccountCustomerReader
 from src.application.use_cases.create_ticket import CreateTicket
 from src.application.use_cases.get_my_customer import GetMyCustomer
 from src.application.use_cases.get_ticket_info import GetTicketInfo
 from src.application.use_cases.list_my_customers import ListMyCustomers
 from src.application.use_cases.search_customers import SearchCustomers
+from src.application.use_cases.search_knowledge_base import SearchKnowledgeBase
 from src.application.use_cases.search_tickets import SearchTickets
 from src.infrastructure.auth.entra_token_verifier import EntraTokenVerifier
 from src.infrastructure.auth.msal_service_token_source import MsalServiceTokenSource
@@ -24,6 +25,11 @@ from src.infrastructure.databricks.service_principal_customer_reader import (
     ServicePrincipalDatabricksCustomerReader,
 )
 from src.infrastructure.databricks.statement_client import DatabricksStatementClient
+from src.infrastructure.knowledge_base.chroma_knowledge_base import (
+    ChromaKnowledgeBase,
+    chroma_client_factory,
+)
+from src.infrastructure.knowledge_base.ollama_embedder import OllamaQueryEmbedder
 from src.infrastructure.logging.setup import setup_logging, shutdown_logging
 from src.infrastructure.persistence.in_memory_customer_repository import (
     InMemoryCustomerRepository,
@@ -42,8 +48,14 @@ logger = logging.getLogger(__name__)
 def build_application(settings: Settings) -> FastMCP:
     """Wire adapters -> use cases -> server. Swap the repositories here."""
     if settings.auth_mode == "entra":
+        if settings.knowledge_base_collection is not None:
+            logger.warning(
+                "KNOWLEDGE_BASE_COLLECTION is ignored: search_knowledge_base is only available "
+                "with AUTH_MODE=none (ADR 0005)"
+            )
         return build_account_manager_application(settings)
 
+    knowledge_base = settings.knowledge_base_options
     customers = InMemoryCustomerRepository(CUSTOMERS)
     tickets = InMemoryTicketRepository(TICKETS)
 
@@ -53,6 +65,22 @@ def build_application(settings: Settings) -> FastMCP:
         GetTicketInfo(tickets),
         CreateTicket(tickets, customers),
         SearchTickets(tickets, customers),
+        build_knowledge_base_search(knowledge_base) if knowledge_base is not None else None,
+    )
+
+
+def build_knowledge_base_search(options: KnowledgeBaseOptions) -> SearchKnowledgeBase:
+    """Search over the index of rag-ingestion-service (ADR 0005). Connects on first use."""
+    return SearchKnowledgeBase(
+        ChromaKnowledgeBase(
+            connect=chroma_client_factory(
+                host=options.chroma_host, port=options.chroma_port, ssl=options.chroma_ssl
+            ),
+            collection=options.collection,
+            embedder=OllamaQueryEmbedder(
+                base_url=options.ollama_base_url, timeout_seconds=options.timeout_seconds
+            ),
+        )
     )
 
 

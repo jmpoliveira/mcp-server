@@ -13,9 +13,11 @@ from src.application.use_cases.get_my_customer import GetMyCustomer
 from src.application.use_cases.get_ticket_info import GetTicketInfo
 from src.application.use_cases.list_my_customers import ListMyCustomers
 from src.application.use_cases.search_customers import SearchCustomers
+from src.application.use_cases.search_knowledge_base import SearchKnowledgeBase
 from src.application.use_cases.search_tickets import SearchTickets
 from src.interface.mcp.tools.account_manager_tools import register_account_manager_tools
 from src.interface.mcp.tools.customer_tools import register_customer_tools
+from src.interface.mcp.tools.knowledge_base_tools import register_knowledge_base_tools
 from src.interface.mcp.tools.ticket_tools import register_ticket_tools
 from src.interface.mcp.traced_server import TracedFastMCP
 
@@ -53,11 +55,21 @@ def build_server(
     get_ticket_info: GetTicketInfo,
     create_ticket: CreateTicket,
     search_tickets: SearchTickets,
+    search_knowledge_base: SearchKnowledgeBase | None = None,
 ) -> FastMCP:
-    """AUTH_MODE=none: the mock support tools, without authentication."""
+    """AUTH_MODE=none: the mock support tools, without authentication.
+
+    The knowledge-base tool exists only when a collection is configured (ADR 0005).
+    """
     server = _new_server(settings)
     register_customer_tools(server, search_customers)
     register_ticket_tools(server, get_ticket_info, create_ticket, search_tickets)
+    if search_knowledge_base is not None:
+        register_knowledge_base_tools(
+            server,
+            search_knowledge_base,
+            timeout_seconds=settings.knowledge_base_timeout_seconds,
+        )
     return server
 
 

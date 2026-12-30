@@ -1,0 +1,32 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\n  \"count\": 2,\n  \"results\": [\n    {\n      \"title\": \"Opening hours\",\n      \"section\": \"Weekdays\",\n      \"document_id\": \"handbook/opening-hours.md\",\n      \"page\": null,\n      \"text\": \"Opening hours > Weekdays\\n\\nThe office is open from 09:00 to 17:00.\"\n    },\n    {\n      \"title\": \"building\",\n      \"section\": \"\",\n      \"document_id\": \"handbook/building.pdf\",\n      \"page\": 3,\n      \"text\": \"The reception closes one hour before the office.\"\n    }\n  ]\n}"
+      }
+    ],
+    "structuredContent": {
+      "count": 2,
+      "results": [
+        {
+          "title": "Opening hours",
+          "section": "Weekdays",
+          "document_id": "handbook/opening-hours.md",
+          "page": null,
+          "text": "Opening hours > Weekdays\n\nThe office is open from 09:00 to 17:00."
+        },
+        {
+          "title": "building",
+          "section": "",
+          "document_id": "handbook/building.pdf",
+          "page": 3,
+          "text": "The reception closes one hour before the office."
+        }
+      ]
+    },
+    "isError": false
+  }
+}

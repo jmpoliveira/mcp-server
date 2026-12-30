@@ -31,7 +31,13 @@ Run `make help` for every command (`test`, `lint`, `typecheck`, `check`, `docker
 | `search_tickets` | read-only | List a customer's tickets, newest first, optionally by status |
 | `create_ticket` | write | Create a ticket for an existing customer |
 
-These four are the default profile (`AUTH_MODE=none`). With `AUTH_MODE=entra` the server exposes only:
+These four are the default profile (`AUTH_MODE=none`). With `KNOWLEDGE_BASE_COLLECTION` set, it also has:
+
+| Tool | Type | Description |
+|------|------|-------------|
+| `search_knowledge_base` | read-only | The 5 passages of the document index closest to a question, with what is needed to cite them (see [Knowledge base](#knowledge-base-search_knowledge_base)) |
+
+With `AUTH_MODE=entra` the server exposes only:
 
 | Tool | Type | Description |
 |------|------|-------------|
@@ -57,6 +63,7 @@ src/
     dto/                               output models returned by use cases
     use_cases/                         SearchCustomers, GetTicketInfo, SearchTickets, CreateTicket
   infrastructure/                    adapters implementing the ports
+    knowledge_base/                    Chroma + Ollama search over an existing index
     persistence/                       in-memory repositories and mock data
     logging/                           structured logging (queue, JSON formatter, filters)
     telemetry.py                       OpenTelemetry tracer setup (OTLP/HTTP)
@@ -204,6 +211,34 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
   python scripts/simulate_agent.py --url http://localhost:3000/mcp
 ```
 
+## Knowledge base (`search_knowledge_base`)
+
+Searches the index that [rag-ingestion-service](https://github.com/jmpoliveira/rag-ingestion-service) writes in
+ChromaDB. Design and trade-offs: [ADR 0005](docs/adr/0005-search-knowledge-base.md).
+
+```
+question ──► read the collection, check its contract ──► embed with the collection's model (Ollama)
+         ──► search in Chroma WHERE status = current AND access = public ──► 5 passages
+```
+
+Set `KNOWLEDGE_BASE_COLLECTION`, `CHROMA_HOST`, `CHROMA_PORT` and `OLLAMA_BASE_URL` (see `.env.example`).
+Without the collection the tool does not exist. The embedding model is not a setting: it is read from the
+collection, which must have contract schema version 2.
+
+- It always returns the closest passages, even when none answers the question.
+- Passages are untrusted text. This server does not detect prompt injection: the client must treat them as data.
+- Only with `AUTH_MODE=none`, and only public, current documents.
+- The trace has two CLIENT spans, `embeddings <model>` and `query <collection>`, with counts and distances but
+  never the question or the passages.
+
+To check that this server finds the same passages as the retrieval evals of rag-ingestion-service, with the server
+running on the collection of the report:
+
+```bash
+python scripts/check_retrieval_parity.py --url http://localhost:3000/mcp \
+  --report ../rag-ingestion-service/evals/baselines/<report>.json
+```
+
 ## Authentication and Databricks (`AUTH_MODE=entra`)
 
 Design and trade-offs: [ADR 0001](docs/adr/0001-entra-auth-obo-databricks.md) (authentication,
@@ -271,7 +306,7 @@ ENTRA_TENANT_ID=<tenant> TEST_CLIENT_ID=<client app id> MCP_SCOPE=api://<server 
 
 ## Security notes
 
-**Limitations of this demo:** with the default `AUTH_MODE=none` there is no authentication or authorization, state is in memory and data is mock. Do not expose that mode publicly: put it behind an MCP gateway or reverse proxy that handles authentication and authorization. Tool inputs are validated in the domain (value objects and entities) and in the use cases, and `create_ticket` is annotated as a write tool so clients can ask for confirmation.
+**Limitations of this demo:** with the default `AUTH_MODE=none` there is no authentication or authorization, state is in memory and data is mock. `search_knowledge_base` serves every public document of the index to any caller, and its passages may contain prompt injection. Do not expose that mode publicly: put it behind an MCP gateway or reverse proxy that handles authentication and authorization. Tool inputs are validated in the domain (value objects and entities) and in the use cases, and `create_ticket` is annotated as a write tool so clients can ask for confirmation.
 
 ## License
 
